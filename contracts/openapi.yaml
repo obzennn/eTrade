@@ -1,0 +1,964 @@
+openapi: 3.1.0
+info:
+  title: TradeEngine Autonomous Trading API
+  description: REST and WebSocket API contract for TradeEngine zero-trust algorithmic trading engine.
+  version: 1.0.0
+servers:
+  - url: http://127.0.0.1:5000/api/v1
+    description: Zero-Trust Backend Server
+
+paths:
+  /status:
+    get:
+      summary: Get system and bot operational status
+      operationId: getSystemStatus
+      responses:
+        '200':
+          description: System status retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SystemStatus'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /agents/status:
+    get:
+      summary: Get status of all AI agents in the council
+      operationId: getAgentCouncilStatus
+      responses:
+        '200':
+          description: Agent council status retrieved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentCouncilStatus'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /agents/evaluate:
+    post:
+      summary: Trigger manual or test evaluation through the agentic council
+      operationId: evaluateAgentCouncil
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TradeEvaluationRequest'
+      responses:
+        '200':
+          description: Evaluation completed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TradeEvaluationResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /agents/reflections:
+    get:
+      summary: Get recent post-trade retrospective audit reflections
+      operationId: getAgentReflections
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 10
+      responses:
+        '200':
+          description: List of agent retrospective audit logs
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AgentReflection'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /agents/logs:
+    get:
+      summary: Get recent AI Trading Council deliberation logs
+      operationId: getAgentLogs
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 10
+      responses:
+        '200':
+          description: List of recent agent council deliberation logs
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /positions:
+    get:
+      summary: Get all active open positions
+      operationId: getOpenPositions
+      responses:
+        '200':
+          description: Active positions list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Position'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /trades:
+    get:
+      summary: Get trade history with pagination
+      operationId: getTradeHistory
+      parameters:
+        - name: page
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 1
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 20
+        - name: symbol
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Paginated trade history
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedTrades'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /trades/audit:
+    get:
+      summary: Get ground-truth historical trade audit metrics from SQLite
+      operationId: getTradesAudit
+      parameters:
+        - name: symbol
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: days
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 0
+      responses:
+        '200':
+          description: Historical trade audit summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TradeAuditResponse'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /panic:
+    post:
+      summary: Emergency panic button - cancel orders and close all open positions
+      operationId: triggerEmergencyPanic
+      parameters:
+        - name: symbol
+          in: query
+          required: false
+          description: Optional symbol to liquidate. If omitted, closes active positions across all symbols.
+          schema:
+            type: string
+            nullable: true
+      responses:
+        '200':
+          description: Emergency panic executed successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PanicResponse'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /backtest/run:
+    post:
+      summary: Run strategy backtest on historical market data
+      operationId: runBacktest
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BacktestRequest'
+      responses:
+        '200':
+          description: Backtest execution report
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BacktestResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /screening/status:
+    get:
+      summary: Get latest market screening report and session information
+      operationId: getScreeningStatus
+      responses:
+        '200':
+          description: Market screening report and active session status
+          content:
+            application/json:
+              schema:
+                type: object
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /screening/run:
+    post:
+      summary: Trigger immediate multi-asset market screening across watchlist
+      operationId: triggerMarketScreening
+      responses:
+        '200':
+          description: Market screening completed successfully
+          content:
+            application/json:
+              schema:
+                type: object
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /positions/close:
+    post:
+      summary: Manually close an active position and cancel associated orders
+      operationId: closePosition
+      parameters:
+        - name: symbol
+          in: query
+          required: false
+          schema:
+            type: string
+            default: BTCUSDT
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                symbol:
+                  type: string
+                  example: BTCUSDT
+      responses:
+        '200':
+          description: Position successfully closed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClosePositionResponse'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /settings/discord:
+    get:
+      summary: Get Discord webhook settings and masked URL
+      operationId: getDiscordSettings
+      responses:
+        '200':
+          description: Discord configuration status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  enabled:
+                    type: boolean
+                  configured:
+                    type: boolean
+                  masked_url:
+                    type: string
+    post:
+      summary: Update Discord webhook URL dynamically
+      operationId: updateDiscordSettings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [webhook_url]
+              properties:
+                webhook_url:
+                  type: string
+                enabled:
+                  type: boolean
+      responses:
+        '200':
+          description: Settings updated
+          content:
+            application/json:
+              schema:
+                type: object
+
+  /settings/discord/test:
+    post:
+      summary: Send a diagnostic test ping to Discord webhook
+      operationId: testDiscordWebhook
+      responses:
+        '200':
+          description: Test ping result
+          content:
+            application/json:
+              schema:
+                type: object
+
+  /bot/reset-killswitch:
+    post:
+      summary: Manually resets daily killswitch and recalibrates peak equity
+      operationId: resetKillswitch
+      responses:
+        '200':
+          description: Killswitch reset result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResetKillswitchResponse'
+
+  /bot/reset-circuit-breaker:
+    post:
+      summary: Probes exchange health and resets Binance rate-limit circuit breaker
+      operationId: resetCircuitBreaker
+      parameters:
+        - name: probe
+          in: query
+          required: false
+          description: Probe Binance exchange health before clearing ban
+          schema:
+            type: boolean
+            default: true
+      responses:
+        '200':
+          description: Circuit breaker reset result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResetCircuitBreakerResponse'
+
+components:
+  schemas:
+    SystemStatus:
+      type: object
+      required:
+        - running
+        - trading_mode
+        - active_symbol
+        - total_equity
+        - daily_pnl
+        - daily_drawdown_pct
+      properties:
+        running:
+          type: boolean
+        trading_mode:
+          type: string
+          enum: [testnet, live]
+        active_symbol:
+          type: string
+          example: BTCUSDT
+        total_equity:
+          type: number
+          format: double
+          example: 10000.50
+        daily_pnl:
+          type: number
+          format: double
+          example: 145.20
+        daily_drawdown_pct:
+          type: number
+          format: double
+          example: 0.85
+        uptime_seconds:
+          type: integer
+          example: 3600
+        eval_mode:
+          type: string
+          example: candle_close_15m
+        last_evaluated_candle_time:
+          type: number
+          nullable: true
+        session:
+          type: object
+          nullable: true
+          properties:
+            active_session:
+              type: string
+            is_london:
+              type: boolean
+            is_new_york:
+              type: boolean
+            is_asia:
+              type: boolean
+            is_london_open_prime:
+              type: boolean
+        last_screen_time:
+          type: number
+          nullable: true
+        available_balance:
+          type: number
+          format: double
+          nullable: true
+          example: 2045.50
+        wallet_balance:
+          type: number
+          format: double
+          nullable: true
+          example: 3669.15
+        peak_equity:
+          type: number
+          format: double
+          nullable: true
+          example: 3687.97
+        day_start_equity:
+          type: number
+          format: double
+          nullable: true
+          example: 3669.15
+        killswitch_active:
+          type: boolean
+          nullable: true
+          example: false
+        unrealized_pnl:
+          type: number
+          format: double
+          nullable: true
+          example: 25.50
+        post_trade_cooldown_remaining:
+          type: integer
+          nullable: true
+          example: 0
+        auto_pair_selection:
+          type: boolean
+          nullable: true
+          example: true
+        btc_min_equity_threshold:
+          type: number
+          format: double
+          nullable: true
+          example: 300.0
+        rate_limit_banned:
+          type: boolean
+          nullable: true
+          example: false
+        rate_limit_banned_until:
+          type: number
+          format: double
+          nullable: true
+          example: 1727950000.0
+        exchange_provider:
+          type: string
+          nullable: true
+          example: binance
+
+    AgentCouncilStatus:
+      type: object
+      required:
+        - llm_connected
+        - active_model
+        - agents
+      properties:
+        llm_connected:
+          type: boolean
+          nullable: true
+        active_model:
+          type: string
+          example: groq:openai/gpt-oss-120b
+        last_deliberation:
+          type: object
+          nullable: true
+        agents:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              role:
+                type: string
+              status:
+                type: string
+              last_action:
+                type: string
+              last_output:
+                type: string
+
+    TradeEvaluationRequest:
+      type: object
+      required:
+        - symbol
+        - proposed_action
+        - price
+        - rsi
+        - ema_200
+        - volume
+        - vol_sma
+      properties:
+        symbol:
+          type: string
+          pattern: '^[A-Z0-9_-]+$'
+          example: DOGEUSDT
+        proposed_action:
+          type: string
+          enum: [LONG, SHORT]
+        price:
+          type: number
+        rsi:
+          type: number
+        ema_200:
+          type: number
+        volume:
+          type: number
+        vol_sma:
+          type: number
+        atr:
+          type: number
+          nullable: true
+
+    TradeEvaluationResponse:
+      type: object
+      required:
+        - decision
+        - consensus
+        - details
+      properties:
+        decision:
+          type: string
+          enum: [APPROVED, VETO]
+        consensus:
+          type: boolean
+        details:
+          type: object
+          properties:
+            macro_regime:
+              type: string
+            quant_signal:
+              type: string
+            risk_veto:
+              type: string
+            risk_reason:
+              type: string
+            optimal_order_type:
+              type: string
+
+    Position:
+      type: object
+      required:
+        - symbol
+        - side
+        - size
+        - entry_price
+        - mark_price
+        - unrealized_pnl
+        - leverage
+      properties:
+        symbol:
+          type: string
+        side:
+          type: string
+          enum: [LONG, SHORT]
+        size:
+          type: number
+        entry_price:
+          type: number
+        mark_price:
+          type: number
+        unrealized_pnl:
+          type: number
+        leverage:
+          type: integer
+        stop_loss:
+          type: number
+          format: double
+          nullable: true
+        take_profit:
+          type: number
+          format: double
+          nullable: true
+        trailing_stop:
+          type: number
+          format: double
+          nullable: true
+        highest_price:
+          type: number
+          format: double
+          nullable: true
+        entry_time:
+          type: string
+          nullable: true
+
+    PaginatedTrades:
+      type: object
+      required:
+        - total
+        - page
+        - limit
+        - items
+      properties:
+        total:
+          type: integer
+        page:
+          type: integer
+        limit:
+          type: integer
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: integer
+              symbol:
+                type: string
+              side:
+                type: string
+              price:
+                type: number
+                nullable: true
+              entry_price:
+                type: number
+                nullable: true
+              exit_price:
+                type: number
+                nullable: true
+              qty:
+                type: number
+              realized_pnl:
+                type: number
+                nullable: true
+              commission:
+                type: number
+                nullable: true
+              status:
+                type: string
+                nullable: true
+              stop_loss:
+                type: number
+                nullable: true
+              take_profit:
+                type: number
+                nullable: true
+              trailing_stop:
+                type: number
+                nullable: true
+              highest_price:
+                type: number
+                nullable: true
+              leverage:
+                type: integer
+                nullable: true
+              timestamp:
+                type: string
+                nullable: true
+              entry_time:
+                type: string
+                nullable: true
+              exit_time:
+                type: string
+                nullable: true
+              created_at:
+                type: string
+                nullable: true
+
+    ClosePositionResponse:
+      type: object
+      required:
+        - success
+        - message
+        - closed_positions_count
+        - realized_pnl
+      properties:
+        success:
+          type: boolean
+        message:
+          type: string
+        closed_positions_count:
+          type: integer
+        realized_pnl:
+          type: number
+
+    ResetKillswitchResponse:
+      type: object
+      required:
+        - status
+        - message
+        - peak_equity
+        - current_equity
+        - killswitch_active
+      properties:
+        status:
+          type: string
+        message:
+          type: string
+        peak_equity:
+          type: number
+        current_equity:
+          type: number
+        killswitch_active:
+          type: boolean
+
+    ResetCircuitBreakerResponse:
+      type: object
+      required:
+        - status
+        - message
+        - is_banned
+        - banned_until_utc
+      properties:
+        status:
+          type: string
+        message:
+          type: string
+        is_banned:
+          type: boolean
+        banned_until_utc:
+          type: string
+          nullable: true
+
+    PanicResponse:
+      type: object
+      required:
+        - success
+        - message
+        - closed_positions_count
+        - cancelled_orders_count
+      properties:
+        success:
+          type: boolean
+        message:
+          type: string
+        closed_positions_count:
+          type: integer
+        cancelled_orders_count:
+          type: integer
+
+    AgentReflection:
+      type: object
+      required:
+        - id
+        - trade_id
+        - symbol
+        - realized_pnl
+        - reflection_notes
+      properties:
+        id:
+          type: integer
+        trade_id:
+          type: integer
+        symbol:
+          type: string
+        side:
+          type: string
+          nullable: true
+        entry_price:
+          type: number
+          nullable: true
+        exit_price:
+          type: number
+          nullable: true
+        realized_pnl:
+          type: number
+        reflection_notes:
+          type: string
+        strategy_adjustments:
+          type: string
+        created_at:
+          type: string
+
+    BacktestRequest:
+      type: object
+      required:
+        - strategy
+        - symbol
+        - days
+      properties:
+        strategy:
+          type: string
+          example: SMC_Trend_v1
+        symbol:
+          type: string
+          example: SOLUSDT
+        days:
+          type: integer
+          default: 14
+        initial_equity:
+          type: number
+          default: 100.0
+
+    BacktestResponse:
+      type: object
+      required:
+        - strategy
+        - win_rate
+        - net_pnl
+        - total_trades
+        - max_drawdown
+      properties:
+        strategy:
+          type: string
+        symbol:
+          type: string
+        days:
+          type: integer
+        initial_equity:
+          type: number
+        final_equity:
+          type: number
+        win_rate:
+          type: number
+        net_pnl:
+          type: number
+        total_trades:
+          type: integer
+        max_drawdown:
+          type: number
+        profit_factor:
+          type: number
+        expectancy:
+          type: number
+        sharpe_ratio:
+          type: number
+        fees_paid:
+          type: number
+        equity_curve:
+          type: array
+          items:
+            type: object
+            properties:
+              index:
+                type: integer
+              equity:
+                type: number
+        data_source:
+          type: string
+
+    TradeAuditResponse:
+      type: object
+      required:
+        - total_trades
+        - wins
+        - losses
+        - breakevens
+        - win_rate
+        - net_pnl
+        - total_commission
+        - net_after_commission
+        - profit_factor
+        - payoff_ratio
+        - expectancy
+        - max_drawdown
+        - by_symbol
+      properties:
+        total_trades:
+          type: integer
+        wins:
+          type: integer
+        losses:
+          type: integer
+        breakevens:
+          type: integer
+        win_rate:
+          type: number
+        net_pnl:
+          type: number
+        total_commission:
+          type: number
+        net_after_commission:
+          type: number
+        profit_factor:
+          type: number
+        payoff_ratio:
+          type: number
+        expectancy:
+          type: number
+        max_drawdown:
+          type: number
+        by_symbol:
+          type: array
+          items:
+            type: object
+            properties:
+              symbol:
+                type: string
+              trades:
+                type: integer
+              win_rate:
+                type: number
+              net_pnl:
+                type: number
+
+    StandardError:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          type: object
+          required:
+            - code
+            - message
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            details:
+              type: array
+              items:
+                type: object
+                properties:
+                  field:
+                    type: string
+                  issue:
+                    type: string
+
+  responses:
+    BadRequest:
+      description: Bad request
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/StandardError'
+    UnprocessableEntity:
+      description: Validation error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/StandardError'
+    InternalServerError:
+      description: Internal server error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/StandardError'

@@ -1,0 +1,46 @@
+version: "3.8"
+
+services:
+  backend:
+    build:
+      context: ../../
+      dockerfile: infra/docker/Dockerfile.backend
+    container_name: tradeengine-backend
+    restart: unless-stopped
+    ports:
+      # Zero-Trust: Strictly bound to 127.0.0.1 localhost only
+      - "127.0.0.1:5000:5000"
+    environment:
+      - DASHBOARD_HOST=0.0.0.0
+      - DASHBOARD_PORT=5000
+      - LLM_PROVIDER=groq
+      - GROQ_MODEL=openai/gpt-oss-120b
+      - GROQ_FAST_MODEL=openai/gpt-oss-20b
+      - TRADING_MODE=testnet
+      - SYMBOL=BTCUSDT
+    volumes:
+      - ../../data:/app/data
+      - ../../.env:/app/.env:ro
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:5000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  frontend:
+    build:
+      context: ../../
+      dockerfile: infra/docker/Dockerfile.frontend
+    container_name: tradeengine-frontend
+    restart: unless-stopped
+    ports:
+      # Zero-Trust: Strictly bound to 127.0.0.1 localhost only
+      - "127.0.0.1:3000:3000"
+    environment:
+      - NODE_ENV=production
+      - NEXT_TELEMETRY_DISABLED=1
+      - NEXT_PUBLIC_API_URL=http://127.0.0.1:5000/api/v1
+      - NEXT_PUBLIC_WS_URL=ws://127.0.0.1:5000/ws/stream
+    depends_on:
+      backend:
+        condition: service_healthy

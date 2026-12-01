@@ -1,0 +1,47 @@
+# Environment & Credentials
+.env
+*.pem
+*.key
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+.venv/
+
+# Database & Data
+*.db
+*.db-wal
+*.db-shm
+*.sqlite3
+*.bak
+*.db.bak
+data/*.parquet
+data/*.db
+data/*.log
+data/*.bak
+data/backups/
+*.log
+
+# Node / Next.js
+node_modules/
+.next/
+out/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Testing & Coverage
+.pytest_cache/
+.coverage
+htmlcov/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

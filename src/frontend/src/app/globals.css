@@ -1,0 +1,114 @@
+@import "tailwindcss";
+
+:root {
+  --background: #0c0d12;
+  --foreground: #e2e8f0;
+  --card: #151821;
+  --card-foreground: #e2e8f0;
+  --popover: #11131a;
+  --popover-foreground: #e2e8f0;
+  --primary: #10b981;
+  --primary-foreground: #022c22;
+  --secondary: #222634;
+  --secondary-foreground: #cbd5e1;
+  --muted: #151821;
+  --muted-foreground: #848e9c;
+  --accent: #222634;
+  --accent-foreground: #f1f5f9;
+  --destructive: #f43f5e;
+  --destructive-foreground: #ffffff;
+  --border: #232733;
+  --input: #11131a;
+  --ring: #64748b;
+}
+
+body {
+  background-color: var(--background);
+  color: var(--foreground);
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Calm Pro Terminal Aesthetic Utilities */
+.terminal-card {
+  background-color: #151821;
+  border: 1px solid #232733;
+  border-radius: 0.75rem; /* rounded-xl */
+  transition: border-color 0.2s ease;
+}
+
+.terminal-card:hover {
+  border-color: #2f3545;
+}
+
+.terminal-card-inner {
+  background-color: #11131a;
+  border: 1px solid #232733;
+  border-radius: 0.5rem; /* rounded-lg */
+}
+
+.terminal-card-subtle {
+  background-color: #0e1017;
+  border: 1px solid #1c202b;
+  border-radius: 0.5rem;
+}
+
+.font-mono-num {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+/* Zero-Glare Calm State Glows (Subtle, non-flashy) */
+.glow-emerald {
+  box-shadow: none !important;
+}
+
+.glow-crimson {
+  box-shadow: none !important;
+}
+
+.glow-cyan {
+  box-shadow: none !important;
+}
+
+.glow-amber {
+  box-shadow: none !important;
+}
+
+/* High-Density Calm Modern Tables */
+.pro-table th {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  text-transform: uppercase;
+  font-size: 10px;
+  letter-spacing: 0.05em;
+  color: #848e9c;
+  padding: 8px 12px;
+  border-bottom: 1px solid #232733;
+  background-color: #11131a;
+}
+
+.pro-table td {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums lining-nums;
+  font-size: 12px;
+  padding: 8px 12px;
+  border-bottom: 1px solid #1c202b;
+}
+
+/* Calm Slate Rounded Scrollbars */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+::-webkit-scrollbar-track {
+  background: #0c0d12;
+}
+::-webkit-scrollbar-thumb {
+  background: #232733;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #2f3545;
+}

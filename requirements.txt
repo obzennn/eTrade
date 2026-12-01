@@ -1,0 +1,11 @@
+# Core Framework & Async
+fastapi==0.136.3
+uvicorn[standard]==0.48.0
+pydantic==2.13.4
+aiohttp==3.13.5
+python-dotenv==1.2.2
+
+# Testing & Utilities
+pytest==9.0.3
+pytest-asyncio==1.4.0
+httpx==0.28.1
