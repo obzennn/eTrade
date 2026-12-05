@@ -2,17 +2,24 @@ import sqlite3
 import json
 import sys
 import os
+from pathlib import Path
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from src.backend.config.settings import Config, APP_NAME
 
 sys.stdout.reconfigure(encoding='utf-8')
 
 def main():
-    db_path = 'data/tradeengine.db' if os.path.exists('data/tradeengine.db') else 'data/tradelocal.db'
+    db_path = Config().DB_PATH
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     cur = conn.cursor()
 
     print("=================================================================")
-    print("           TRADEENGINE DEEP SYSTEM & TRADING AUDIT               ")
+    print(f"           {APP_NAME.upper()} DEEP SYSTEM & TRADING AUDIT               ")
     print("=================================================================")
 
     # 1. Trades Analysis

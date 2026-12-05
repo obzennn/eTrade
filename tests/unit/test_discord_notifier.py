@@ -1,5 +1,6 @@
 import pytest
 from unittest.mock import AsyncMock, patch, MagicMock
+from src.backend.config.settings import APP_NAME
 from src.backend.services.discord_notifier import DiscordNotifier
 
 
@@ -44,7 +45,7 @@ async def test_send_trade_alert_success():
         assert patched_post.called
         call_kwargs = patched_post.call_args[1]
         payload = call_kwargs["json"]
-        assert "TradeEngine Sentinel" in payload["username"]
+        assert f"{APP_NAME} Sentinel" in payload["username"]
         assert len(payload["embeds"]) == 1
         assert "LONG BTCUSDT" in payload["embeds"][0]["title"]
     
@@ -185,7 +186,7 @@ async def test_send_system_startup_alert():
         })
         assert res is True
         payload = patched_post.call_args[1]["json"]
-        assert "TradeEngine Sentinel Online" in payload["embeds"][0]["title"]
+        assert f"{APP_NAME} Sentinel Online" in payload["embeds"][0]["title"]
         assert "BTCUSDT" in payload["embeds"][0]["description"]
 
     await notifier.close()
@@ -292,7 +293,7 @@ async def test_send_system_down_alert_with_positions():
         })
         assert res is True
         payload = patched_post.call_args[1]["json"]
-        assert "TradeEngine Sentinel Offline" in payload["embeds"][0]["title"]
+        assert f"{APP_NAME} Sentinel Offline" in payload["embeds"][0]["title"]
         assert "1 open position(s) remain active" in payload["embeds"][0]["description"]
         assert "$10,500.00" in payload["embeds"][0]["fields"][2]["value"]
 

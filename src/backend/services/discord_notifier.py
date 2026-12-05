@@ -6,6 +6,8 @@ import time
 from typing import Dict, Any, Optional
 from datetime import datetime, timezone
 
+from src.backend.config.settings import APP_NAME
+
 logger = logging.getLogger("DiscordNotifier")
 
 DISCORD_WEBHOOK_PATTERN = re.compile(
@@ -222,7 +224,7 @@ class DiscordNotifier:
             }
 
             payload = {
-                "username": "TradeEngine Sentinel",
+                "username": f"{APP_NAME} Sentinel",
                 "embeds": [embed]
             }
             return await self._send_webhook(payload)
@@ -268,7 +270,7 @@ class DiscordNotifier:
             }
 
             payload = {
-                "username": "TradeEngine Settlement Officer",
+                "username": f"{APP_NAME} Settlement Officer",
                 "embeds": [embed]
             }
             return await self._send_webhook(payload)
@@ -283,7 +285,7 @@ class DiscordNotifier:
         logger.info(f"DiscordNotifier updated: enabled={self.enabled}, url_set={bool(self.webhook_url)}")
 
     async def send_system_startup_alert(self, startup_data: Dict[str, Any]) -> bool:
-        """Sends rich embed when TradeEngine bot starts up and verifies Discord webhook."""
+        """Sends rich embed when eTrade bot starts up and verifies Discord webhook."""
         if not self.enabled or not self.webhook_url:
             return False
 
@@ -294,7 +296,7 @@ class DiscordNotifier:
         equity = startup_data.get("equity", 0.0)
 
         embed = {
-            "title": f"🚀 TradeEngine Sentinel Online ({mode} MODE)",
+            "title": f"🚀 {APP_NAME} Sentinel Online ({mode} MODE)",
             "description": (
                 f"Autonomous AI Crypto Trading Engine is now active on **{symbol}**.\n"
                 f"5-Agent Trading Council initialized and monitoring market setups."
@@ -308,12 +310,12 @@ class DiscordNotifier:
                 {"name": "Evaluation Gate", "value": "`Candle Close (15m)`", "inline": True},
                 {"name": "Risk Protocol", "value": "`BR-002 / 1.5% Risk / 1:2 RR`", "inline": True},
             ],
-            "footer": {"text": "TradeEngine • System Governance & Telemetry"},
+            "footer": {"text": f"{APP_NAME} • System Governance & Telemetry"},
             "timestamp": self._now_iso()
         }
 
         payload = {
-            "username": "TradeEngine Sentinel",
+            "username": f"{APP_NAME} Sentinel",
             "embeds": [embed]
         }
         return await self._send_webhook(payload)
@@ -335,7 +337,7 @@ class DiscordNotifier:
         color = 0x10B981 if pnl >= 0 else (0xEF4444 if pnl < -10 else 0x64748B)
 
         embed = {
-            "title": "💓 TradeEngine Hourly Portfolio Digest",
+            "title": f"💓 {APP_NAME} Hourly Portfolio Digest",
             "description": f"Continuous operational health check for **{symbol}** futures.",
             "color": color,
             "fields": [
@@ -346,12 +348,12 @@ class DiscordNotifier:
                 {"name": "Open Positions", "value": f"`{open_pos} active`", "inline": True},
                 {"name": "Uptime", "value": f"`{uptime_h}h`", "inline": True},
             ],
-            "footer": {"text": "TradeEngine Heartbeat • Continuous Council Monitoring"},
+            "footer": {"text": f"{APP_NAME} Heartbeat • Continuous Council Monitoring"},
             "timestamp": self._now_iso()
         }
 
         payload = {
-            "username": "TradeEngine Portfolio Monitor",
+            "username": f"{APP_NAME} Portfolio Monitor",
             "embeds": [embed]
         }
         return await self._send_webhook(payload)
@@ -377,12 +379,12 @@ class DiscordNotifier:
                 {"name": "Error Detail", "value": f"```{err_msg}```", "inline": False},
                 {"name": "Safeguard", "value": "In-memory tick monitor active as fallback", "inline": False}
             ],
-            "footer": {"text": "TradeEngine Execution Guard"},
+            "footer": {"text": f"{APP_NAME} Execution Guard"},
             "timestamp": self._now_iso()
         }
 
         payload = {
-            "username": "TradeEngine Execution Officer",
+            "username": f"{APP_NAME} Execution Officer",
             "embeds": [embed]
         }
         return await self._send_webhook(payload)
@@ -414,12 +416,12 @@ class DiscordNotifier:
                 {"name": "Adopted TP", "value": f"`${tp:,.2f}`", "inline": True},
                 {"name": "Status", "value": "**ACTIVE & MONITORED**", "inline": True}
             ],
-            "footer": {"text": "TradeEngine Self-Healing Engine (BR-009)"},
+            "footer": {"text": f"{APP_NAME} Self-Healing Engine (BR-009)"},
             "timestamp": self._now_iso()
         }
 
         payload = {
-            "username": "TradeEngine Risk Officer",
+            "username": f"{APP_NAME} Risk Officer",
             "embeds": [embed]
         }
         return await self._send_webhook(payload)
@@ -439,12 +441,12 @@ class DiscordNotifier:
                 {"name": "Orders Cancelled", "value": str(panic_data.get("cancelled_orders_count", 0)), "inline": True},
                 {"name": "Status", "value": "SYSTEM SAFE & NEUTRAL", "inline": True}
             ],
-            "footer": {"text": "TradeEngine Emergency Protocol"},
+            "footer": {"text": f"{APP_NAME} Emergency Protocol"},
             "timestamp": self._now_iso()
         }
 
         payload = {
-            "username": "TradeEngine Risk Officer",
+            "username": f"{APP_NAME} Risk Officer",
             "embeds": [embed]
         }
         return await self._send_webhook(payload)
@@ -460,12 +462,12 @@ class DiscordNotifier:
                 {"name": "Max Allowed", "value": f"`{max_limit*100:.1f}%`", "inline": True},
                 {"name": "Action Taken", "value": "All new entries blocked (BR-002)", "inline": True}
             ],
-            "footer": {"text": "TradeEngine Risk Veto Agent"},
+            "footer": {"text": f"{APP_NAME} Risk Veto Agent"},
             "timestamp": self._now_iso()
         }
 
         payload = {
-            "username": "TradeEngine Risk Officer",
+            "username": f"{APP_NAME} Risk Officer",
             "embeds": [embed]
         }
         return await self._send_webhook(payload)
@@ -490,18 +492,18 @@ class DiscordNotifier:
                 {"name": "Risk Decision", "value": f"`{deliberation.get('risk_decision', 'APPROVED')}`", "inline": True},
                 {"name": "Council Rationale", "value": deliberation.get("risk_reason", "—")[:250], "inline": False},
             ],
-            "footer": {"text": "TradeEngine • 5-Agent Trading Council"},
+            "footer": {"text": f"{APP_NAME} • 5-Agent Trading Council"},
             "timestamp": self._now_iso()
         }
 
         payload = {
-            "username": "TradeEngine Council",
+            "username": f"{APP_NAME} Council",
             "embeds": [embed]
         }
         return await self._send_webhook(payload)
 
     async def send_system_down_alert(self, shutdown_data: Dict[str, Any]) -> bool:
-        """Sends critical alert when TradeEngine bot shuts down or goes offline."""
+        """Sends critical alert when eTrade bot shuts down or goes offline."""
         if not self.enabled or not self.webhook_url:
             return False
 
@@ -520,9 +522,9 @@ class DiscordNotifier:
         )
 
         embed = {
-            "title": f"🛑 TradeEngine Sentinel Offline ({mode} MODE)",
+            "title": f"🛑 {APP_NAME} Sentinel Offline ({mode} MODE)",
             "description": (
-                f"TradeEngine autonomous trading service has stopped.\n"
+                f"{APP_NAME} autonomous trading service has stopped.\n"
                 f"**Reason:** `{reason}`\n\n"
                 f"{pos_warning}"
             ),
@@ -535,12 +537,12 @@ class DiscordNotifier:
                 {"name": "Session Uptime", "value": f"`{uptime_h}h` ({int(uptime_s)}s)", "inline": True},
                 {"name": "Safeguard State", "value": "`Daemons halted / Webhooks closing`", "inline": True},
             ],
-            "footer": {"text": "TradeEngine • System Governance & Telemetry"},
+            "footer": {"text": f"{APP_NAME} • System Governance & Telemetry"},
             "timestamp": self._now_iso()
         }
 
         payload = {
-            "username": "TradeEngine Sentinel",
+            "username": f"{APP_NAME} Sentinel",
             "embeds": [embed]
         }
         return await self._send_webhook(payload)
@@ -577,12 +579,12 @@ class DiscordNotifier:
                 {"name": "Trigger Reason", "value": f"```{str(reason)[:250]}```", "inline": False},
                 {"name": "Automated Safeguard / Fallback", "value": f"🛡️ {fallback}", "inline": False}
             ],
-            "footer": {"text": "TradeEngine Resilience Engine • Circuit Breaker"},
+            "footer": {"text": f"{APP_NAME} Resilience Engine • Circuit Breaker"},
             "timestamp": self._now_iso()
         }
 
         payload = {
-            "username": "TradeEngine Resilience Sentinel",
+            "username": f"{APP_NAME} Resilience Sentinel",
             "embeds": [embed]
         }
         return await self._send_webhook(payload)
@@ -630,12 +632,12 @@ class DiscordNotifier:
                     {"name": "New Protected Stop", "value": f"**`{self._format_price(new_stop)}`**", "inline": True},
                     {"name": "Floating Unrealized PnL", "value": f"**`+${unrealized_pnl:,.2f}`** (`+{r_mult:.1f}R`)", "inline": True},
                 ],
-                "footer": {"text": "TradeEngine Dynamic Profit Protection Engine (BR-015)"},
+                "footer": {"text": f"{APP_NAME} Dynamic Profit Protection Engine (BR-015)"},
                 "timestamp": self._now_iso()
             }
 
             payload = {
-                "username": "TradeEngine Risk Officer",
+                "username": f"{APP_NAME} Risk Officer",
                 "embeds": [embed]
             }
             return await self._send_webhook(payload)

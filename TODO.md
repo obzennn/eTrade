@@ -1,6 +1,15 @@
-# TradeEngine — Active Checklist
+# eTrade — Active Checklist
 
 Historical logs archived at `docs/archive/TODO_archive.md`.
+
+## Iteration 63: eTrade Rebranding, Brand SSOT Refactor & Hygiene Pruning (Completed)
+- [x] Backup `data/tradeengine.db` (`data/backups/tradeengine_pre_etrade_migration.db`) and migrate to `data/etrade.db` (`48` closed trades verified)
+- [x] Introduce Brand SSOT constants (`APP_NAME`, `APP_SLUG`, `APP_TAGLINE`, `APP_VERSION`, `DEFAULT_DB_FILENAME`) in `src/backend/config/settings.py`
+- [x] Wire Brand SSOT across backend (`main.py`, `bot.py`, `api_routes.py`, `discord_notifier.py`, `llm_client.py`, `logger.py`, `db_service.py`), `run.py`, and `deep_bot_audit.py`
+- [x] Replace launchers with `start_etrade.ps1` / `stop_etrade.ps1` and prune `.bat` wrappers + empty `infra/ci-cd/`
+- [x] Fix `docker-compose.yml` healthcheck & `.github/workflows/ci.yml` (`master` branch trigger); clean `.env.example` & `.gitignore`
+- [x] Rebrand frontend (`layout.tsx`, `navbar.tsx`, `package.json`, `package-lock.json`), add `src/app/icon.svg`, and prune 9 dead CSS classes from `globals.css`
+- [x] Rename `.agents/skills/01-etrade-orchestrator/` and synchronize `contracts/openapi.yaml`, living docs, and test assertions
 
 ## Iteration 61: Agent Overhaul & Full-Stack Prune (Completed)
 - [x] Backup SQLite DB and purge Trade #49 anomaly (`data/backups/tradeengine_pre_cleanup.db`)

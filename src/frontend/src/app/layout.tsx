@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "TradeEngine — Autonomous AI Crypto Trading Engine",
+  title: "eTrade — Autonomous AI Crypto Trading Engine",
   description: "Zero-trust algorithmic futures trading dashboard powered by a 5-Agent AI Council.",
 };
 

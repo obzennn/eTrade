@@ -1,4 +1,4 @@
-# Product Requirements Document (PRD) — TradeEngine
+# Product Requirements Document (PRD) — eTrade
 > **Document Status**: Active / Living Document  
 > **Document Owner**: Business Analyst  
 > **Target System**: Binance Futures USDⓈ-M (Zero-Trust Autonomous Trading Engine)  
@@ -7,9 +7,9 @@
 ---
 
 ## 1. Executive Summary & Vision
-**TradeEngine** is an enterprise-grade, high-performance automated algorithmic trading platform designed for cryptocurrency futures (specifically Binance Futures USDⓈ-M, starting with BTCUSDT, ETHUSDT, SOLUSDT). 
+**eTrade** is an enterprise-grade, high-performance automated algorithmic trading platform designed for cryptocurrency futures (specifically Binance Futures USDⓈ-M, starting with BTCUSDT, ETHUSDT, SOLUSDT). 
 
-Departing from traditional monolithic trading bots and basic single-LLM filters, TradeEngine implements an **Autonomous Multi-Agent AI Trading Council**. The system utilizes specialized LLM agents (powered by Groq Cloud LPU `openai/gpt-oss-120b` / `20b` with automatic deterministic algorithmic fallback) to coordinate market regime classification, quantitative signal synthesis, institutional risk veto, dynamic order execution, and post-trade reflection.
+Departing from traditional monolithic trading bots and basic single-LLM filters, eTrade implements an **Autonomous Multi-Agent AI Trading Council**. The system utilizes specialized LLM agents (powered by Groq Cloud LPU `openai/gpt-oss-120b` / `20b` with automatic deterministic algorithmic fallback) to coordinate market regime classification, quantitative signal synthesis, institutional risk veto, dynamic order execution, and post-trade reflection.
 
 ## 2. Target Users & Problem Statement
 - **Persona**: Quantitative Crypto Trader / Engineer operating a personal, high-performance laptop environment.
@@ -21,8 +21,8 @@ Departing from traditional monolithic trading bots and basic single-LLM filters,
 
 ## 3. High-Level System Features (MoSCoW)
 - **Must Have (MVP)**:
-  - Asynchronous Binance Futures USDⓈ-M WebSocket and REST client (	estnet & live safety switch).
-  - Event-Driven Architecture (EDA) via Python syncio EventBus.
+  - Asynchronous Binance Futures USDⓈ-M WebSocket and REST client (`testnet` & live safety switch).
+  - Event-Driven Architecture (EDA) via Python `asyncio` EventBus.
   - Local AI Swarm Provider (OpenAI-compatible async client pointing to http://127.0.0.1:11434 / Ollama).
   - 5-Agent Council:
     1. MacroSentimentAgent: Analyzes market regime (BULLISH, BEARISH, VOLATILE_SIDEWAYS).
@@ -314,4 +314,5 @@ Departing from traditional monolithic trading bots and basic single-LLM filters,
 | 2026-09-29 | Chief Swarm Orchestrator | Iteration 47: Added US-1.16 (Asymmetric Payoff Restoration & Strict 5x Leverage Hard-Capping Protocol: 5x max leverage, 1.5% min SL, $35 dollar ceiling, 1.8R trailing) |
 | 2026-10-27 | Chief Swarm Orchestrator | Iteration 53: Rebranded platform from `TradeLocal` to **`TradeEngine`**, unified terminology around **Autonomous AI Trading Council** (`AgentCouncilCoordinator`), migrated database default to `data/tradeengine.db`, and pruned legacy diagnostic scripts and empty directory scaffolding |
 | 2026-10-30 | Business Analyst & CSO | Iteration 58: Added US-1.17 (Hyperliquid Layer 1 DEX Integration, Auto-Generated Agent Wallet & Dual-Exchange Routing Protocol) |
+| 2026-12-05 | eTrade Orchestrator | Iteration 63: Unified platform branding to `eTrade` (Brand SSOT in `settings.py`, `data/etrade.db`, frontend & infra alignment) |
 

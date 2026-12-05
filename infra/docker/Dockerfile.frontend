@@ -1,5 +1,5 @@
 # ==============================================================================
-# Dockerfile: TradeEngine Frontend (Next.js 15)
+# Dockerfile: eTrade Frontend (Next.js 15)
 # ==============================================================================
 FROM node:20-alpine AS deps
 WORKDIR /app

@@ -16,14 +16,14 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
 
-from src.backend.config.settings import Config
+from src.backend.config.settings import Config, APP_NAME, APP_VERSION
 from src.backend.utils.logger import setup_logger
 from src.backend.core.bot import TradingBot
 from src.backend.routes.api_routes import router as api_router, set_bot_instance
 from src.backend.middleware.error_handler import StandardErrorMiddleware, validation_exception_handler
 
 # Setup Logger
-logger = setup_logger("TradeEngineServer")
+logger = setup_logger(f"{APP_NAME}Server")
 
 # Global instances
 config = Config()
@@ -33,6 +33,8 @@ set_bot_instance(bot)
 # WebSocket Active Connections Pool & Background Task References
 active_websockets: Set[WebSocket] = set()
 _background_tasks: Set[asyncio.Task] = set()
+WS_SEND_TIMEOUT_SECONDS = 5.0
+WS_RECEIVE_TIMEOUT_SECONDS = 60.0
 
 
 def _spawn_background_task(coro) -> asyncio.Task:
@@ -48,7 +50,7 @@ async def broadcast_ws_message(message: dict):
     disconnected = set()
     for ws in list(active_websockets):
         try:
-            await ws.send_json(message)
+            await asyncio.wait_for(ws.send_json(message), timeout=WS_SEND_TIMEOUT_SECONDS)
         except Exception:
             disconnected.add(ws)
     for ws in disconnected:
@@ -58,7 +60,7 @@ async def broadcast_ws_message(message: dict):
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup
-    logger.info("Starting TradeEngine FastAPI server...")
+    logger.info(f"Starting {APP_NAME} FastAPI server...")
     # Hook event bus to broadcast agent deliberations and kline updates via WebSocket
     bot.event_bus.subscribe("agent_deliberation", lambda data: _spawn_background_task(broadcast_ws_message({"type": "agent_deliberation", "data": data})))
     bot.event_bus.subscribe("trade_executed", lambda data: _spawn_background_task(broadcast_ws_message({"type": "trade_executed", "data": data})))
@@ -73,7 +75,7 @@ async def lifespan(app: FastAPI):
     await bot.start()
     yield
     # Shutdown
-    logger.info("Shutting down TradeEngine server...")
+    logger.info(f"Shutting down {APP_NAME} server...")
     # Cancel and await any outstanding background broadcast tasks
     tasks_to_cancel = [t for t in _background_tasks if not t.done()]
     for task in tasks_to_cancel:
@@ -84,9 +86,9 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="TradeEngine Autonomous Trading API",
+    title=f"{APP_NAME} Autonomous Trading API",
     description="Zero-Trust Multi-Agent Crypto Trading Engine",
-    version="1.0.0",
+    version=APP_VERSION,
     docs_url="/docs",
     redoc_url="/redoc",
     openapi_url="/openapi.json",
@@ -119,7 +121,7 @@ app.include_router(api_router)
 @app.get("/health", tags=["Health"])
 async def health_check():
     """Liveness probe to confirm server is up."""
-    return {"status": "ok", "service": "TradeEngine", "mode": config.TRADING_MODE}
+    return {"status": "ok", "service": APP_NAME, "mode": config.TRADING_MODE}
 
 
 @app.get("/ready", tags=["Health"])
@@ -149,10 +151,17 @@ async def websocket_endpoint(websocket: WebSocket):
             }
         })
         while True:
-            # Keep-alive ping/pong listener
-            data = await websocket.receive_text()
+            # Keep-alive ping/pong listener (evict silent half-open tabs after timeout)
+            data = await asyncio.wait_for(websocket.receive_text(), timeout=WS_RECEIVE_TIMEOUT_SECONDS)
             if data == "ping":
-                await websocket.send_text("pong")
+                await asyncio.wait_for(websocket.send_text("pong"), timeout=WS_SEND_TIMEOUT_SECONDS)
+    except asyncio.TimeoutError:
+        active_websockets.discard(websocket)
+        logger.info("WebSocket client timed out (no ping); closing stale connection.")
+        try:
+            await websocket.close()
+        except Exception:
+            pass
     except WebSocketDisconnect:
         active_websockets.discard(websocket)
         logger.info("UI Browser tab closed/disconnected. Bot continues autonomous trading uninterrupted.")

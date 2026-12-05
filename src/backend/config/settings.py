@@ -6,6 +6,12 @@ from dotenv import load_dotenv
 BASE_DIR = Path(__file__).resolve().parent.parent.parent.parent
 load_dotenv(dotenv_path=BASE_DIR / ".env")
 
+APP_NAME = "eTrade"
+APP_SLUG = "etrade"
+APP_TAGLINE = "Autonomous AI Crypto Trading Engine"
+APP_VERSION = "1.0.0"
+DEFAULT_DB_FILENAME = f"{APP_SLUG}.db"
+
 
 class Config:
     def __init__(self):
@@ -92,7 +98,7 @@ class Config:
         self.ASIAN_SESSION_ATR_MULT = float(os.getenv("ASIAN_SESSION_ATR_MULT", "2.5"))
 
         # Database Path
-        default_db = BASE_DIR / "data" / "tradeengine.db"
+        default_db = BASE_DIR / "data" / DEFAULT_DB_FILENAME
         self.DB_PATH = os.getenv("DB_PATH", str(default_db))
 
         # Discord Webhook Notifier

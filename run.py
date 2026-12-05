@@ -10,6 +10,8 @@ import argparse
 from pathlib import Path
 import uvicorn
 
+from src.backend.config.settings import APP_NAME, APP_TAGLINE
+
 if sys.platform == "win32":
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -24,15 +26,15 @@ FRONTEND_LOG = DATA_DIR / "frontend.log"
 
 
 def print_banner():
-    banner = """
+    banner = rf"""
 ======================================================================
-  ______               __     ______            _            
- /_  __/________ _____/ /__  / ____/____  ____ _(_)____  ___ 
-  / / / ___/ __ `/ __  / _ \/ __/  / __ \/ __ `/ // __ \/ _ \\
- / / / /  / /_/ / /_/ /  __/ /___ / / / / /_/ / // / / /  __/
-/_/ /_/   \__,_/\__,_/\___/_____//_/ /_/\__, /_//_/ /_/\___/ 
-                                       /____/                
-  Autonomous AI Crypto Trading Engine
+        ______               __
+  ___  /_  __/________ _____/ /__
+ / _ \  / / / ___/ __ `/ __  / _ \
+/  __/ / / / /  / /_/ / /_/ /  __/
+\___/ /_/ /_/   \__,_/\__,_/\___/
+
+  {APP_NAME} — {APP_TAGLINE}
   5-Agent Trading Council • Smart Money Concepts & Institutional Risk
 ======================================================================
 """
@@ -68,7 +70,7 @@ def check_ai_engine():
 
 
 def check_env():
-    print("[2/3] Checking Environment Configuration...")
+    print("[1/3] Checking Environment Configuration...")
     env_file = ROOT_DIR / ".env"
     example_file = ROOT_DIR / ".env.example"
     if not env_file.exists():
@@ -98,7 +100,7 @@ def check_frontend_deps():
 
 def is_port_open(port: int) -> bool:
     try:
-        req = urllib.request.Request(f"http://127.0.0.1:{port}", headers={"User-Agent": "TradeEngine"})
+        req = urllib.request.Request(f"http://127.0.0.1:{port}", headers={"User-Agent": APP_NAME})
         with urllib.request.urlopen(req, timeout=1) as resp:
             return resp.status == 200
     except Exception:
@@ -128,9 +130,9 @@ def kill_pid(pid: int):
 
 
 def stop_all():
-    """Stops all running TradeEngine backend and frontend processes."""
+    """Stops all running eTrade backend and frontend processes."""
     print("======================================================================")
-    print("  Stopping TradeEngine Autonomous System...")
+    print(f"  Stopping {APP_NAME} Autonomous System...")
     print("======================================================================")
     stopped_count = 0
 
@@ -145,7 +147,7 @@ def stop_all():
         stopped_count += 1
 
     time.sleep(1)
-    print(f"[OK] TradeEngine services stopped successfully (closed {stopped_count} processes).")
+    print(f"[OK] {APP_NAME} services stopped successfully (closed {stopped_count} processes).")
     print("     Ports 5000 and 3000 are now released.")
 
 
@@ -154,7 +156,7 @@ def show_status():
     print_banner()
     backend_up = False
     try:
-        req = urllib.request.Request("http://127.0.0.1:5000/health", headers={"User-Agent": "TradeEngine"})
+        req = urllib.request.Request("http://127.0.0.1:5000/health", headers={"User-Agent": APP_NAME})
         with urllib.request.urlopen(req, timeout=1.5) as resp:
             backend_up = (resp.status == 200)
     except Exception:
@@ -236,7 +238,7 @@ def run_single_terminal():
 
     # 3. Print reassuring banner & instructions in this single terminal
     print("\n" + "=" * 70)
-    print("  [OK] TradeEngine is now RUNNING in this Single Terminal!")
+    print(f"  [OK] {APP_NAME} is now RUNNING in this Single Terminal!")
     print("  -> Web Dashboard : http://localhost:3000 (Opened in browser)")
     print("  -> Backend Engine: http://127.0.0.1:5000")
     print("  -> API Docs      : http://127.0.0.1:5000/docs")
@@ -261,7 +263,7 @@ def run_single_terminal():
             reload=False
         )
     except KeyboardInterrupt:
-        print("\n\n[!] Shutdown signal received. Stopping TradeEngine...")
+        print(f"\n\n[!] Shutdown signal received. Stopping {APP_NAME}...")
     finally:
         print("[*] Terminating frontend dashboard server...")
         if frontend_proc.poll() is None:
@@ -279,13 +281,13 @@ def run_single_terminal():
                 kill_pid(p)
 
         frontend_log_handle.close()
-        print("[OK] All TradeEngine services stopped gracefully. Goodbye!")
+        print(f"[OK] All {APP_NAME} services stopped gracefully. Goodbye!")
 
 
 def main():
-    parser = argparse.ArgumentParser(description="TradeEngine Autonomous AI Launcher")
-    parser.add_argument("--stop", "-s", action="store_true", help="Gracefully stop any background TradeEngine processes")
-    parser.add_argument("--status", action="store_true", help="Check status of TradeEngine services and open positions")
+    parser = argparse.ArgumentParser(description=f"{APP_NAME} Autonomous AI Launcher")
+    parser.add_argument("--stop", "-s", action="store_true", help=f"Gracefully stop any background {APP_NAME} processes")
+    parser.add_argument("--status", action="store_true", help=f"Check status of {APP_NAME} services and open positions")
 
     args = parser.parse_args()
 

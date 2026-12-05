@@ -406,7 +406,7 @@ def test_tr032_5_idempotent_sanitized_file_logger_and_60s_llm_health_ttl(tmp_pat
 
     # 2. Idempotent RotatingFileHandler attachment and secret sanitization (TR-032.5)
     log_file = tmp_path / "bot_test.log"
-    logger_name = "TradeEngine.TestSanitizerLogger"
+    logger_name = "eTrade.TestSanitizerLogger"
     test_logger = setup_logger(logger_name, log_file=log_file)
 
     # Calling setup_logger a second time must NOT create duplicate file handlers

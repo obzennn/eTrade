@@ -1,4 +1,4 @@
-# TradeLocal Swarm Knowledge Base (Golden Invariants)
+# eTrade Swarm Knowledge Base (Golden Invariants)
 
 Full historical logs archived at `docs/archive/swarm_knowledge_base_archive.md`.
 

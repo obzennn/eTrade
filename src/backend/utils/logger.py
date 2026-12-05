@@ -6,6 +6,8 @@ import re
 import sys
 from typing import Optional, Union
 
+from src.backend.config.settings import APP_NAME
+
 LOG_FILE_PATH = Path(__file__).resolve().parents[3] / "data" / "bot.log"
 
 SECRET_PATTERNS = [
@@ -27,7 +29,7 @@ class SanitizedFormatter(logging.Formatter):
 
 
 def setup_logger(
-    name: str = "TradeEngine",
+    name: str = APP_NAME,
     level: int = logging.INFO,
     log_file: Optional[Union[str, Path]] = None
 ) -> logging.Logger:

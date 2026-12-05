@@ -206,6 +206,7 @@ export function useTradingStream(showToast: (type: "success" | "warning" | "erro
     let reconnectTimer: NodeJS.Timeout | null = null;
     let pingTimer: NodeJS.Timeout | null = null;
     let lastPingTime = 0;
+    let lastPongTime = Date.now();
     let isMounted = true;
     let backoffDelay = 2000;
 
@@ -220,6 +221,7 @@ export function useTradingStream(showToast: (type: "success" | "warning" | "erro
         ws = new WebSocket(targetWsUrl);
         ws.onopen = () => {
           backoffDelay = 2000;
+          lastPongTime = Date.now();
           if (isMounted) setWsConnected(true);
           lastPingTime = performance.now();
           try {
@@ -230,12 +232,17 @@ export function useTradingStream(showToast: (type: "success" | "warning" | "erro
           if (pingTimer) clearInterval(pingTimer);
           pingTimer = setInterval(() => {
             if (ws && ws.readyState === WebSocket.OPEN) {
+              if (Date.now() - lastPongTime > 45000) {
+                ws.close();
+                return;
+              }
               lastPingTime = performance.now();
               ws.send("ping");
             }
           }, 15000);
         };
         ws.onmessage = (event) => {
+          lastPongTime = Date.now();
           if (event.data === "pong") {
             if (lastPingTime > 0 && isMounted) {
               setWsLatencyMs(Math.max(1, Math.round(performance.now() - lastPingTime)));

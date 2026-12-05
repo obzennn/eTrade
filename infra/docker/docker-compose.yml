@@ -1,11 +1,9 @@
-version: "3.8"
-
 services:
   backend:
     build:
       context: ../../
       dockerfile: infra/docker/Dockerfile.backend
-    container_name: tradeengine-backend
+    container_name: etrade-backend
     restart: unless-stopped
     ports:
       # Zero-Trust: Strictly bound to 127.0.0.1 localhost only
@@ -22,7 +20,7 @@ services:
       - ../../data:/app/data
       - ../../.env:/app/.env:ro
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://127.0.0.1:5000/health"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health')"]
       interval: 15s
       timeout: 5s
       retries: 3
@@ -31,7 +29,7 @@ services:
     build:
       context: ../../
       dockerfile: infra/docker/Dockerfile.frontend
-    container_name: tradeengine-frontend
+    container_name: etrade-frontend
     restart: unless-stopped
     ports:
       # Zero-Trust: Strictly bound to 127.0.0.1 localhost only

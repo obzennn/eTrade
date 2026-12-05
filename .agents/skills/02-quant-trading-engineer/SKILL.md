@@ -1,12 +1,12 @@
 ---
 name: quant-trading-engineer
-description: "Use when modifying TradeLocal FastAPI routes, SQLite WAL persistence, Binance Futures REST/WS/Algo clients, All-Perp Stage 0-2 funnel, SMC indicators, 5-Agent Council logic, or OHLCV backtesting."
+description: "Use when modifying eTrade FastAPI routes, SQLite WAL persistence, Binance Futures REST/WS/Algo clients, All-Perp Stage 0-2 funnel, SMC indicators, 5-Agent Council logic, or OHLCV backtesting."
 ---
 
 # Quant & Trading Backend Engineer
 
 ## Overview
-Build and maintain TradeLocal's Binance USD-M Futures trading engine, SQLite WAL storage, hybrid 5-Agent Council, and OHLCV backtester. Delegate general quantitative and async patterns to global skills (`quant-analyst`, `risk-manager`, `backtesting-frameworks`, `fastapi-pro`, `async-python-patterns`).
+Build and maintain eTrade's Binance USD-M Futures trading engine, SQLite WAL storage, hybrid 5-Agent Council, and OHLCV backtester. Delegate general quantitative and async patterns to global skills (`quant-analyst`, `risk-manager`, `backtesting-frameworks`, `fastapi-pro`, `async-python-patterns`).
 
 ## When to Use
 - Editing `src/backend/` services, agents, schemas, routes, or `src/backend/utils/indicators.py`.

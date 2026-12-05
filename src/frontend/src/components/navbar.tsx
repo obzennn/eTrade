@@ -98,7 +98,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           <div className="flex items-center space-x-2">
             <span className="h-2 w-2 rounded-full bg-emerald-500/80" />
             <span className="font-mono font-bold text-sm tracking-wider text-slate-100">
-              TRADEENGINE
+              ETRADE
             </span>
           </div>
 
@@ -112,7 +112,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 : "bg-slate-800/50 text-slate-300 border-slate-700/50"
             }`}
           >
-            {(tradingMode || "testnet").toUpperCase()} v3.5
+            {(tradingMode || "testnet").toUpperCase()}
           </span>
 
           {/* Active Dynamic Symbol Pill */}

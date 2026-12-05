@@ -1,6 +1,6 @@
-# ⚡ TradeEngine — Autonomous AI Crypto Trading Engine
+# ⚡ eTrade — Autonomous AI Crypto Trading Engine
 
-**TradeEngine** adalah mesin perdagangan algoritmik *crypto futures* (Binance USDⓈ-M) otonom berarsitektur **Zero-Trust** yang ditenagai oleh **5-Agent AI Trading Council** (Groq Cloud LPU + Deterministic Algorithmic Fallback).
+**eTrade** adalah mesin perdagangan algoritmik *crypto futures* (Binance USDⓈ-M) otonom berarsitektur **Zero-Trust** yang ditenagai oleh **5-Agent AI Trading Council** (Groq Cloud LPU + Deterministic Algorithmic Fallback).
 
 Sistem ini dirancang untuk beroperasi **24/7 di background**, mengevaluasi struktur pasar menggunakan **Smart Money Concepts (SMC)** pada penutupan *candle* 15 menit (`15m`), menerapkan manajemen risiko institusional dengan hak **Veto mutlak**, serta memelihara memori pembelajaran pasca-transaksi (*Dual-Horizon Retrospective Memory*) di database SQLite (mode WAL).
 
@@ -55,10 +55,10 @@ cp .env.example .env
 ```
 Isi kredensial **Binance Futures Testnet / Live**, **Groq API Key** (opsional untuk mode hybrid), dan **Discord Webhook URL** di file `.env`.
 
-### 2. Menjalankan TradeEngine
-Gunakan *launcher* satu klik pada Windows PowerShell / Command Prompt:
+### 2. Menjalankan eTrade
+Gunakan *launcher* satu klik pada Windows PowerShell:
 ```powershell
-.\start_tradeengine.ps1
+.\start_etrade.ps1
 # atau
 python run.py
 ```
@@ -67,7 +67,7 @@ Perintah di atas akan:
 2. Membuka *browser* secara otomatis ke `http://localhost:3000`
 3. Menjalankan **FastAPI Backend & Autonomous TradingBot** di terminal utama pada `http://127.0.0.1:5000`
 
-> **Catatan Operasional 24/7**: Anda bebas menutup tab *browser* kapan saja. Selama terminal utama tetap berjalan, `TradeEngine` tetap aktif memantau pasar, mengelola *Stop Loss / Take Profit*, dan mengirim notifikasi ke Discord.
+> **Catatan Operasional 24/7**: Anda bebas menutup tab *browser* kapan saja. Selama terminal utama tetap berjalan, `eTrade` tetap aktif memantau pasar, mengelola *Stop Loss / Take Profit*, dan mengirim notifikasi ke Discord.
 
 ### 3. Cek Status & Menghentikan Sistem
 ```powershell
@@ -75,7 +75,7 @@ Perintah di atas akan:
 python run.py --status
 
 # Menghentikan seluruh proses backend (:5000) & frontend (:3000)
-.\stop_tradeengine.ps1
+.\stop_etrade.ps1
 # atau
 python run.py --stop
 ```
@@ -84,7 +84,7 @@ python run.py --stop
 
 ## 🧪 Pengujian & Audit Keamanan
 
-Jalankan seluruh rangkaian pengujian (*227 Unit & Integration Tests*) dan pemindaian keamanan:
+Jalankan seluruh rangkaian pengujian (*231 Unit & Integration Tests*) dan pemindaian keamanan:
 ```powershell
 # Jalankan test suite lengkap
 python -m pytest tests -q
@@ -101,14 +101,13 @@ python scripts/secret_scan.py
 ## 📂 Struktur Direktori Proyek
 
 ```text
-TradeEngine/
+eTrade/
 ├── contracts/
 │   └── openapi.yaml             # Kontrak REST & WebSocket API (OpenAPI 3.1.0)
 ├── data/
-│   └── tradeengine.db           # Database SQLite WAL (trades, agent_logs, reflections, pnl_snapshots)
-├── docs/                        # Living Documentation (PRD, ARCHITECTURE, DESIGN, SCHEMA, RULES)
-├── handoffs/                    # Dokumen serah terima tata kelola multi-fase
-├── infra/                       # Konfigurasi Docker & CI/CD Pipeline
+│   └── etrade.db                # Database SQLite WAL (trades, agent_logs, reflections, pnl_snapshots)
+├── docs/                        # Living Documentation (PRD, ARCHITECTURE, DESIGN, SCHEMA, RULES) & archive/handoffs/
+├── infra/                       # Konfigurasi Docker
 ├── scripts/
 │   ├── deep_bot_audit.py        # Utilitas audit statistik & performa trading SQLite
 │   └── secret_scan.py           # Pemindai keamanan kredensial & API key
@@ -119,6 +118,6 @@ TradeEngine/
 │   ├── integration/             # Pengujian endpoint REST API & alur kerja bot
 │   └── unit/                    # Pengujian unit terisolasi per domain
 ├── run.py                       # Single-Terminal CLI Launcher & Process Manager
-├── start_tradeengine.ps1        # PowerShell One-Click Launcher
-└── stop_tradeengine.ps1         # PowerShell Graceful Stopper
+├── start_etrade.ps1             # PowerShell One-Click Launcher
+└── stop_etrade.ps1              # PowerShell Graceful Stopper
 ```

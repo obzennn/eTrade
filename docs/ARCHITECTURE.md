@@ -1,4 +1,4 @@
-# System Architecture Document — TradeEngine
+# System Architecture Document — eTrade
 > **Document Status**: Active / Living Document  
 > **Document Owner**: Software Architect  
 > **Target Architecture**: Event-Driven Multi-Agent AI Trading Council  
@@ -6,9 +6,9 @@
 ---
 
 ## 1. System Architecture Overview
-**TradeEngine** is architected as an **Event-Driven, Asynchronous Multi-Agent Algorithmic Trading Platform**. 
+**eTrade** is architected as an **Event-Driven, Asynchronous Multi-Agent Algorithmic Trading Platform**. 
 
-The core engine is built with Python 3.11+ using `asyncio` and an in-memory Pub/Sub `EventBus`. Instead of delegating trading signals to a monolithic algorithm or a single-prompt LLM filter, TradeEngine introduces a decentralized **5-Agent Trading Council** (`AgentCouncilCoordinator`) powered by `LLMClient` (Groq Cloud LPU `openai/gpt-oss-120b` & `20b` with automatic deterministic mathematical fallback).
+The core engine is built with Python 3.11+ using `asyncio` and an in-memory Pub/Sub `EventBus`. Instead of delegating trading signals to a monolithic algorithm or a single-prompt LLM filter, eTrade introduces a decentralized **5-Agent Trading Council** (`AgentCouncilCoordinator`) powered by `LLMClient` (Groq Cloud LPU `openai/gpt-oss-120b` & `20b` with automatic deterministic mathematical fallback).
 
 ```mermaid
 flowchart TB
@@ -576,6 +576,17 @@ flowchart TB
   - Zero private key leakage guaranteed by `AR-025` log sanitization.
 - **Status**: Accepted.
 
+### 4.32 ADR-032: eTrade Brand Unification, Brand SSOT Refactor & Repository Hygiene Pruning (Iteration 63)
+- **Context**:
+  Following partial Iteration 53 rebranding (`ADR-025`), active references remained split between `TradeLocal` (`.agents/`, `swarm_knowledge_base.md`, `package-lock.json`, `deep_bot_audit.py`) and `TradeEngine` (28 hardcoded strings in `discord_notifier.py`, 11 in `run.py`, `main.py`, `bot.py`, `api_routes.py`, `llm_client.py`, Docker/CI, and active docs), alongside 9 unused CSS utility classes in `globals.css`, dead Hyperliquid/Discord Bot env vars in `.env.example`, a broken `curl` healthcheck in `docker-compose.yml`, and CI branch triggers missing `master`.
+- **Decision**:
+  1. **Brand Single Source of Truth (`settings.py`)**: Define `APP_NAME = "eTrade"`, `APP_SLUG = "etrade"`, `APP_TAGLINE`, `APP_VERSION`, and `DEFAULT_DB_FILENAME = "etrade.db"` in `src/backend/config/settings.py` and import them across all backend modules, `run.py`, `deep_bot_audit.py`, and tests.
+  2. **Safe SQLite Migration**: Back up `data/tradeengine.db` to `data/backups/tradeengine_pre_etrade_migration.db` via `sqlite3.Connection.backup()`, migrate to `data/etrade.db`, and add a non-destructive legacy DB warning guard in `DBService._resolve_path()`.
+  3. **Frontend & Infra Hygiene**: Update `layout.tsx`, `navbar.tsx` (`ETRADE`, removing stale `v3.5`), `package.json`/`package-lock.json` (`etrade-frontend`), add `src/frontend/src/app/icon.svg`, prune 9 unused classes in `globals.css`, replace launchers with `start_etrade.ps1`/`stop_etrade.ps1`, fix `docker-compose.yml` Python probe healthcheck, add `master` to `.github/workflows/ci.yml`, and rename `.agents/skills/01-etrade-orchestrator/`.
+- **Consequences**:
+  - Single cohesive `eTrade` brand with zero changes to trading/risk invariants (`BR-002`–`BR-024`) and full preservation of historical ADRs/archives.
+- **Status**: Accepted.
+
 ---
 
 ## 5. Security & Network Architecture
@@ -616,3 +627,4 @@ flowchart TB
 | 2026-10-29 | Software Architect & CSO | Added ADR-029: Zero-REST Watchlist Market Screener via In-Memory Shared Buffer & Combined WebSocket Streams (Iteration 57) |
 | 2026-10-30 | Software Architect & CSO | Added ADR-030: Dual-Exchange Adapter Architecture & Hyperliquid Layer 1 DEX Integration via Cryptographic Agent Wallets (Iteration 58) |
 | 2026-12-01 | TradeLocal Orchestrator & Quant Engineer | Iteration 61: Pruned Hyperliquid & Discord Interactive Bot (Binance USD-M Futures sole focus); extracted `src/backend/utils/indicators.py` and `ExecutionService.settle_and_record_exit()`; upgraded to Hybrid 1-LLM-call Council; added `BacktestService` 15m OHLCV simulator; modularized Next.js 15 workspace tabs + WS-first polling hook (`use-trading-stream.ts`). |
+| 2026-12-05 | eTrade Orchestrator | Iteration 63: Added ADR-032 (eTrade Brand Unification, Brand SSOT in `settings.py`, `data/etrade.db` migration, and `/ponytail` hygiene pruning across frontend, Docker, CI, launchers, and `.agents/`). |

@@ -5,6 +5,8 @@ import sqlite3
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 
+from src.backend.config.settings import DEFAULT_DB_FILENAME
+
 logger = logging.getLogger("DBService")
 
 
@@ -26,7 +28,11 @@ class DBService:
             if env_db:
                 return ":memory:" if env_db == ":memory:" else str(Path(env_db).resolve())
             base_dir = Path(__file__).resolve().parent.parent.parent.parent
-            return str((base_dir / "data" / "tradeengine.db").resolve())
+            target = (base_dir / "data" / DEFAULT_DB_FILENAME).resolve()
+            legacy = (base_dir / "data" / "tradeengine.db").resolve()
+            if not target.exists() and legacy.exists():
+                logger.warning(f"Legacy database found at {legacy} while {target} does not exist. Migrate or set DB_PATH.")
+            return str(target)
         if db_path == ":memory:":
             return ":memory:"
         return str(Path(db_path).resolve())

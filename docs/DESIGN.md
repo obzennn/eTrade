@@ -1,4 +1,4 @@
-# UI/UX Design System Specification — TradeEngine Hyper-Density Pro Terminal
+# UI/UX Design System Specification — eTrade Hyper-Density Pro Terminal
 > **Document Status**: Active / Living Document  
 > **Document Owner**: Frontend Engineer & Software Architect  
 > **Compliance**: Anti-AI Slop Manifesto, Hyper-Density Pro Derivatives Terminal & WCAG AAA Standards  
@@ -6,7 +6,7 @@
 ---
 
 ## 1. Design Philosophy & Aesthetic Vision
-**TradeEngine** adopts a **Hyper-Density Pro Derivatives Terminal** aesthetic inspired by institutional trading venues (Hyperliquid, TradingView, Binance Pro, and Linear). The interface prioritizes low-latency information hierarchy, non-jittery streaming typography, and purposeful state telemetry:
+**eTrade** adopts a **Hyper-Density Pro Derivatives Terminal** aesthetic inspired by institutional trading venues (Hyperliquid, TradingView, Binance Pro, and Linear). The interface prioritizes low-latency information hierarchy, non-jittery streaming typography, and purposeful state telemetry:
 - **Zero Generic AI Slop**: No purposeless translucent glass cards, no generic blue-purple gradient washes, no unstyled centered modals.
 - **Deep Carbon Zinc Canvas**: Viewport grounded in `#09090b` (Deep Ground Zinc) with `#121215` dock shells and `#18181b` modular cards.
 - **Calculated Chromatic Radiance**: Atmospheric directional glows (`glow-emerald`, `glow-crimson`, `glow-cyan`) restricted strictly to real-time execution states and consensus locks.
@@ -49,7 +49,7 @@
 
 ### 1. Global Header (Navbar)
 - Fixed 48px sticky header (`h-12`) on `#0c0d12` canvas with 1px bottom border `#232733`.
-- **Left Anchor**: Minimalist `TRADEENGINE` brand with soft static emerald micro-dot and calm slate trading mode pill (`TESTNET v3.5` / `LIVE`). Redundant `// APEX` tag and `12ms WS` micro-pill removed for a cleaner, decluttered brand presence.
+- **Left Anchor**: Minimalist `ETRADE` brand with soft static emerald micro-dot, geometric `icon.svg` favicon, and calm slate trading mode pill (`TESTNET` / `LIVE`). Redundant `// APEX` tag, `12ms WS` micro-pill, and stale `v3.5` suffix removed for a cleaner, decluttered brand presence.
 - **Center Anchor**: Dual-session market capsule combining live UTC and WIB (UTC+7) clocks with automatic session awareness (`LONDON 14:00 WIB`, `LONDON / NY OVERLAP`, `NEW YORK`).
 - **Right Anchor**: Unified AI Engine status capsule (`GROQ 120B` / `GROQ 20B`), Discord heartbeat monitor with interactive diagnostic `PING`, and calm dark-wine emergency `KILLSWITCH` button (`bg-rose-950/30 text-rose-300 border-rose-900/40`).
 
@@ -93,3 +93,4 @@
 | 2026-10-03 | Frontend Engineer | Iteration 48: React Hook Dependency Remediation & Next.js 15 build hardening (wrapped fetchData in useCallback with [API_BASE], resolved exhaustive-deps in main useEffect with [fetchData, WS_URL], achieving 0 ESLint warnings and 0 errors). |
 | 2026-10-27 | Frontend Engineer | Iteration 52: Synchronized Active Positions Risk Engine badge to `"Isolated-Margin Safe (4% Max DD)"` in compliance with `TR-023` & `TR-030`. |
 | 2026-10-27 | Frontend Engineer & CSO | Iteration 53: Rebranded UI to `TRADEENGINE`, updated `Autonomous AI Trading Council` & `Engine Telemetry` titles, removed hardcoded cohesion/conviction percentages, and replaced initial mock stances in `page.tsx` with clean `IDLE` / `STANDBY` state prior to API/WS hydration. |
+| 2026-12-05 | eTrade Orchestrator | Iteration 63: Rebranded UI to `ETRADE` (`eTrade` title), added `src/app/icon.svg` favicon, removed stale `v3.5` pill suffix, and pruned 9 unused utility classes from `globals.css`. |

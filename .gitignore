@@ -23,6 +23,7 @@ venv/
 data/*.parquet
 data/*.db
 data/*.log
+data/*.log.*
 data/*.bak
 data/backups/
 *.log
@@ -31,6 +32,7 @@ data/backups/
 node_modules/
 .next/
 out/
+tsconfig.tsbuildinfo
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*

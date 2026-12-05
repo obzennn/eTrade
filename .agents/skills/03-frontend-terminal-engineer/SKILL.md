@@ -1,12 +1,12 @@
 ---
 name: frontend-terminal-engineer
-description: "Use when building or refactoring TradeLocal Next.js 15 App Router pages, React 19 terminal components, Tailwind v4 styling, WebSocket hooks, or micro-USD price/PnL formatting in src/frontend/."
+description: "Use when building or refactoring eTrade Next.js 15 App Router pages, React 19 terminal components, Tailwind v4 styling, WebSocket hooks, or micro-USD price/PnL formatting in src/frontend/."
 ---
 
 # Frontend Terminal Engineer
 
 ## Overview
-Maintain TradeLocal's dark slate trading terminal using Next.js 15, React 19, Tailwind CSS v4, and Lucide icons. Delegate general React/Next patterns to global skills (`nextjs-best-practices`, `react-best-practices`, `tailwind-patterns`, `ui-review`).
+Maintain eTrade's dark slate trading terminal using Next.js 15, React 19, Tailwind CSS v4, and Lucide icons. Delegate general React/Next patterns to global skills (`nextjs-best-practices`, `react-best-practices`, `tailwind-patterns`, `ui-review`).
 
 ## When to Use
 - Editing `src/frontend/src/app/`, `components/`, `hooks/`, or `lib/formatters.ts`.

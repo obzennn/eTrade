@@ -1,12 +1,12 @@
 ---
 name: security-ops-auditor
-description: "Use when auditing secrets, localhost Zero-Trust bindings, SSRF/CRLF webhook guards, SQLite backup safety, Docker configs, GitHub Actions CI, or Git ignore hygiene in TradeLocal."
+description: "Use when auditing secrets, localhost Zero-Trust bindings, SSRF/CRLF webhook guards, SQLite backup safety, Docker configs, GitHub Actions CI, or Git ignore hygiene in eTrade."
 ---
 
 # Security & Ops Auditor
 
 ## Overview
-Enforce TradeLocal's local Zero-Trust posture, credential safety, CI/CD integrity, and third-party skill security. Delegate deeper security analysis to global skills (`security-auditor`, `api-security-best-practices`, `docker-expert`, `skill-audit`).
+Enforce eTrade's local Zero-Trust posture, credential safety, CI/CD integrity, and third-party skill security. Delegate deeper security analysis to global skills (`security-auditor`, `api-security-best-practices`, `docker-expert`, `skill-audit`).
 
 ## When to Use
 - Auditing API routes, `.env`/`.gitignore`, Dockerfiles, or `.github/workflows/ci.yml`.

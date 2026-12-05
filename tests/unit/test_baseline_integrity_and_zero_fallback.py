@@ -13,7 +13,7 @@ These tests verify:
 4. DBService legitimately preserves 1000.0 baselines for actual ~$1,000 accounts (<=35% divergence).
 5. DBService.sanitize_corrupted_pnl_snapshots correctly purges artifact rows and recalibrates daily PnL.
 6. RiskService self-heals in-memory poisoned baselines when receiving real account equity.
-7. Pytest session database isolation guarantees zero test contamination into production tradeengine.db.
+7. Pytest session database isolation guarantees zero test contamination into production etrade.db.
 """
 
 import os
@@ -249,7 +249,7 @@ def test_tr031_pytest_session_db_isolation_active():
     Given: A running pytest test execution session
     When: Inspecting the active DB_PATH environment variable and DBService._resolve_path(None)
     Then: Both must resolve to 'pytest_isolated.db' in a temporary directory,
-          and NEVER to production 'tradeengine.db' or 'tradelocal.db'.
+          and NEVER to production 'etrade.db' or legacy 'tradeengine.db'/'tradelocal.db'.
     """
     env_db = os.environ.get("DB_PATH", "")
     assert env_db.endswith("pytest_isolated.db"), (
@@ -259,8 +259,11 @@ def test_tr031_pytest_session_db_isolation_active():
     assert resolved.endswith("pytest_isolated.db"), (
         f"Expected DBService._resolve_path(None) to end with 'pytest_isolated.db', got '{resolved}'"
     )
+    assert "etrade.db" not in resolved.lower(), (
+        f"Resolved DB path must not point to production etrade.db: '{resolved}'"
+    )
     assert "tradeengine.db" not in resolved.lower(), (
-        f"Resolved DB path must not point to production tradeengine.db: '{resolved}'"
+        f"Resolved DB path must not point to legacy tradeengine.db: '{resolved}'"
     )
     assert "tradelocal.db" not in resolved.lower(), (
         f"Resolved DB path must not point to legacy tradelocal.db: '{resolved}'"

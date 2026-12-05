@@ -1,4 +1,4 @@
-# Database Schema Documentation — TradeEngine
+# Database Schema Documentation — eTrade
 > **Document Status**: Active / Living Document  
 > **Document Owner**: Database Designer Agent  
 > **Database Engine**: SQLite 3.45+ (configured with `PRAGMA journal_mode=WAL;` and `PRAGMA synchronous=NORMAL;`)  
@@ -6,12 +6,12 @@
 ---
 
 ## 1. Database Overview
-**TradeEngine** uses an embedded **SQLite3** database utilizing the Write-Ahead Logging (`WAL`) mode. 
+**eTrade** uses an embedded **SQLite3** database utilizing the Write-Ahead Logging (`WAL`) mode. 
 
 **Justification for SQLite WAL**:
 1. **Microsecond Latency**: In-process database eliminates network TCP/socket latency between Python execution engines and storage.
 2. **High-Throughput Concurrency**: SQLite WAL allows multiple concurrent read connections (FastAPI REST endpoints and WebSocket stream daemons) without blocking write connections (order executor and agent logger).
-3. **Zero Maintenance**: Self-contained single-file database (`data/tradeengine.db`) ideal for zero-trust deployment with automated file backups.
+3. **Zero Maintenance**: Self-contained single-file database (`data/etrade.db`) ideal for zero-trust deployment with automated file backups.
 
 ---
 
@@ -206,3 +206,4 @@ Initial configuration entries injected into `strategy_parameters`:
 | 2026-09-18 | Database Designer | Added `idx_trades_status_symbol`, aligned risk defaults (1.5%/4%), added profit_factor to stats |
 | 2026-09-23 | Database Designer & CSO | Iteration 44: Documented TR-020 Automated 14-day PnL Snapshot Retention & Pruning Policy |
 | 2026-10-27 | Database Designer & CSO | Iteration 53: Migrated default database path to `data/tradeengine.db` (with seamless fallback from `tradelocal.db`) and pruned dead `purge_corrupted_pnl_snapshots()` method |
+| 2026-12-05 | eTrade Orchestrator | Iteration 63: Rebranded schema docs to `eTrade` and migrated default database path to `data/etrade.db` |

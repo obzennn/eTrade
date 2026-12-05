@@ -6,12 +6,14 @@ import time
 from typing import Dict, Any, Optional
 import aiohttp
 
+from src.backend.config.settings import APP_NAME, APP_VERSION
+
 logger = logging.getLogger("LLMClient")
 
 
 class LLMClient:
     """
-    Asynchronous Groq Cloud LPU Client for the TradeEngine 5-Agent Council.
+    Asynchronous Groq Cloud LPU Client for the eTrade 5-Agent Council.
     Supports:
     - Tier 1A: Groq Cloud LPU Primary (openai/gpt-oss-120b)
     - Tier 1B: Groq Cloud LPU Fast Fallback (openai/gpt-oss-20b) on HTTP 404/429/timeout
@@ -92,7 +94,7 @@ class LLMClient:
         try:
             headers = {
                 "Authorization": f"Bearer {self.groq_api_key}",
-                "User-Agent": "TradeEngine/1.0"
+                "User-Agent": f"{APP_NAME}/{APP_VERSION}"
             }
             async with session.get(f"{self.groq_base_url}/models", headers=headers, timeout=aiohttp.ClientTimeout(total=5.0)) as resp:
                 if resp.status == 200:
@@ -177,7 +179,7 @@ class LLMClient:
         headers = {
             "Authorization": f"Bearer {self.groq_api_key}",
             "Content-Type": "application/json",
-            "User-Agent": "TradeEngine/1.0"
+            "User-Agent": f"{APP_NAME}/{APP_VERSION}"
         }
 
         # Ensure explicit JSON instruction in both system and user prompts to satisfy Groq JSON validator

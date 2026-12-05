@@ -1,6 +1,7 @@
 import pytest
 from unittest.mock import AsyncMock
 from fastapi.testclient import TestClient
+from src.backend.config.settings import APP_NAME
 from src.backend.main import app, bot
 
 client = TestClient(app)
@@ -85,7 +86,7 @@ def test_health_endpoint():
     assert resp.status_code == 200
     data = resp.json()
     assert data["status"] == "ok"
-    assert data["service"] == "TradeEngine"
+    assert data["service"] == APP_NAME
 
 
 def test_readiness_endpoint():

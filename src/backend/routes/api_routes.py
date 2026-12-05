@@ -28,11 +28,12 @@ from src.backend.models.schemas import (
     TradeAuditResponse,
     StandardErrorResponse
 )
+from src.backend.config.settings import APP_NAME
 from src.backend.core.bot import TradingBot
 from src.backend.services.backtest_service import BacktestService
 from src.backend.services.discord_notifier import is_valid_discord_webhook_url
 
-router = APIRouter(prefix="/api/v1", tags=["TradeEngine API"])
+router = APIRouter(prefix="/api/v1", tags=[f"{APP_NAME} API"])
 
 _bot_instance: Optional[TradingBot] = None
 
@@ -436,7 +437,7 @@ async def test_discord_webhook(bot: TradingBot = Depends(get_bot)) -> Dict[str, 
             detail="Discord notifications are disabled or DISCORD_WEBHOOK_URL is empty."
         )
     success = await bot.discord_notifier._send_webhook({
-        "content": "🧪 **TradeEngine Sentinel**: Diagnostic ping confirmed! Discord notifications are fully operational."
+        "content": f"🧪 **{APP_NAME} Sentinel**: Diagnostic ping confirmed! Discord notifications are fully operational."
     })
     if not success:
         last_err = getattr(bot.discord_notifier, "last_error", None)

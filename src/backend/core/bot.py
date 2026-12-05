@@ -5,7 +5,7 @@ import time
 from datetime import datetime, timezone
 from typing import Dict, Any, Optional, Set
 
-from src.backend.config.settings import Config
+from src.backend.config.settings import Config, APP_NAME
 from src.backend.core.events import EventBus
 from src.backend.services.db_service import DBService
 from src.backend.services.binance_client import BinanceFuturesClient
@@ -266,7 +266,7 @@ class TradingBot:
     async def start(self):
         """Starts the trading bot and background daemons."""
         self.running = True
-        logger.info(f"Starting TradeEngine TradingBot in {self.config.TRADING_MODE.upper()} mode on {self.config.SYMBOL}...")
+        logger.info(f"Starting {APP_NAME} TradingBot in {self.config.TRADING_MODE.upper()} mode on {self.config.SYMBOL}...")
 
         if os.getenv("TESTING", "false").lower() in ("true", "1"):
             logger.info("[Hermetic Test Mode] Bypassing external network sockets, exchange sync, and live Discord connection.")
@@ -389,7 +389,7 @@ class TradingBot:
         await self.llm_client.close()
         await self.binance_client.close()
         await self.discord_notifier.close()
-        logger.info("TradeEngine TradingBot stopped successfully.")
+        logger.info(f"{APP_NAME} TradingBot stopped successfully.")
 
     async def _reconcile_existing_positions_on_startup(self):
         """

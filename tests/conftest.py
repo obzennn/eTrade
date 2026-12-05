@@ -5,8 +5,8 @@ import tempfile
 import pytest
 
 # Global session-level pytest database isolation (TR-031 / ADR-026 Rule 3)
-# Hermetically prevents test suites from mutating or polluting production data/tradeengine.db
-_PYTEST_TMP_DIR = tempfile.mkdtemp(prefix="tradeengine_pytest_")
+# Hermetically prevents test suites from mutating or polluting production data/etrade.db
+_PYTEST_TMP_DIR = tempfile.mkdtemp(prefix="etrade_pytest_")
 _PYTEST_ISOLATED_DB = os.path.join(_PYTEST_TMP_DIR, "pytest_isolated.db")
 os.environ["DB_PATH"] = _PYTEST_ISOLATED_DB
 os.environ["TESTING"] = "True"

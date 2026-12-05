@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
-  title: TradeEngine Autonomous Trading API
-  description: REST and WebSocket API contract for TradeEngine zero-trust algorithmic trading engine.
+  title: eTrade Autonomous Trading API
+  description: REST and WebSocket API contract for eTrade zero-trust algorithmic trading engine.
   version: 1.0.0
 servers:
   - url: http://127.0.0.1:5000/api/v1

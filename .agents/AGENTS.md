@@ -1,11 +1,11 @@
-# TradeLocal Engineering Guidelines
+# eTrade Engineering Guidelines
 
-Active local guidelines for all agents working in `TradeLocal`. Keep changes minimal (`/ponytail`), aligned with the actual stack (**FastAPI + Python 3.11 + SQLite WAL + Next.js 15 + React 19 + Tailwind v4 + Binance USD-M Futures**), and verified before completion.
+Active local guidelines for all agents working in `eTrade`. Keep changes minimal (`/ponytail`), aligned with the actual stack (**FastAPI + Python 3.11 + SQLite WAL + Next.js 15 + React 19 + Tailwind v4 + Binance USD-M Futures**), and verified before completion.
 
 ## 1. 5-Stage Local Skill Workflow
 Use the 5 focused skills under `.agents/skills/` and delegate generic best practices to installed global skills (`~/.agents/skills/`):
 
-1. `01-tradelocal-orchestrator` — Scope `/ponytail` changes, maintain `STATE.md`, `TODO.md`, `docs/RULES.md`, `contracts/openapi.yaml` (delegates to `ponytail`, `writing-plans`, `project-skill-audit`, `skill-check`).
+1. `01-etrade-orchestrator` — Scope `/ponytail` changes, maintain `STATE.md`, `TODO.md`, `docs/RULES.md`, `contracts/openapi.yaml` (delegates to `ponytail`, `writing-plans`, `project-skill-audit`, `skill-check`).
 2. `02-quant-trading-engineer` — Backend FastAPI, SQLite WAL, Binance Futures REST/WS/Algo, All-Perp Stage 0-2 funnel, shared `indicators.py`, Hybrid 5-Agent Council (`Macro`/`Risk`/`Sniper` deterministic; `Quant`/`Reflection` LLM), and `BacktestService` (delegates to `quant-analyst`, `risk-manager`, `backtesting-frameworks`, `fastapi-pro`, `async-python-patterns`).
 3. `03-frontend-terminal-engineer` — Next.js 15 terminal tabs, `use-trading-stream.ts` WS-first hook, `formatters.ts` micro-USD formatting, Lucide icons (delegates to `nextjs-best-practices`, `react-best-practices`, `tailwind-patterns`, `ui-review`).
 4. `04-qa-verification-engineer` — Hermetic `pytest` suite, `deep_bot_audit.py`, `tsc --noEmit`, `npm run lint`, `npm run build` (delegates to `python-testing-patterns`, `systematic-debugging`, `vibe-code-auditor`).

@@ -6,7 +6,7 @@ description: "Use when writing pytest unit/integration tests, debugging failures
 # QA & Verification Engineer
 
 ## Overview
-Verify TradeLocal behavioral invariants, API contracts, and frontend build health using actual project tooling. Delegate general debugging and testing methodology to global skills (`python-testing-patterns`, `systematic-debugging`, `vibe-code-auditor`).
+Verify eTrade behavioral invariants, API contracts, and frontend build health using actual project tooling. Delegate general debugging and testing methodology to global skills (`python-testing-patterns`, `systematic-debugging`, `vibe-code-auditor`).
 
 ## When to Use
 - Adding or updating tests under `tests/unit/` or `tests/integration/`.

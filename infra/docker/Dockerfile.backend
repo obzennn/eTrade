@@ -1,5 +1,5 @@
 # ==============================================================================
-# Dockerfile: TradeEngine Backend (FastAPI + 5-Agent Council)
+# Dockerfile: eTrade Backend (FastAPI + 5-Agent Council)
 # ==============================================================================
 FROM python:3.11-slim as builder
 

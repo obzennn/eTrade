@@ -247,7 +247,12 @@ class DataFetcher:
                     self._session = aiohttp.ClientSession()
 
                 logger.info(f"Connecting to Binance Futures WebSocket: {stream_url}...")
-                async with self._session.ws_connect(stream_url, timeout=15) as ws:
+                async with self._session.ws_connect(
+                    stream_url,
+                    timeout=15,
+                    heartbeat=20.0,
+                    receive_timeout=60.0,
+                ) as ws:
                     logger.info(f"Connected to Binance Futures WebSocket stream for {self.symbol} (Watchlist: {self.watchlist})!")
                     backoff = 2.0  # Reset backoff on successful connect
 
@@ -259,6 +264,9 @@ class DataFetcher:
                         elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
                             logger.warning(f"Binance WebSocket stream closed/error: {msg}")
                             break
+                if self._running:
+                    await asyncio.sleep(backoff)
+                    backoff = min(backoff * 1.5, 30.0)
             except asyncio.CancelledError:
                 break
             except Exception as e:
@@ -267,6 +275,9 @@ class DataFetcher:
                     logger.warning(f"Binance WebSocket: DNS/network currently unreachable ({self.symbol}). Retrying in {backoff:.1f}s...")
                 else:
                     logger.warning(f"Binance WebSocket error: {e}. Reconnecting in {backoff:.1f}s...")
+                if self._session and not self._session.closed:
+                    await self._session.close()
+                    self._session = None
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 1.5, 30.0)
 
