@@ -1,123 +1,129 @@
-# ⚡ eTrade — Autonomous AI Crypto Trading Engine
+# eTrade
 
-**eTrade** adalah mesin perdagangan algoritmik *crypto futures* (Binance USDⓈ-M) otonom berarsitektur **Zero-Trust** yang ditenagai oleh **5-Agent AI Trading Council** (Groq Cloud LPU + Deterministic Algorithmic Fallback).
+Bot trading otomatis untuk Binance USD-M Futures yang berjalan lokal (`127.0.0.1`), dilengkapi dashboard web Next.js 15 dan backend FastAPI.
 
-Sistem ini dirancang untuk beroperasi **24/7 di background**, mengevaluasi struktur pasar menggunakan **Smart Money Concepts (SMC)** pada penutupan *candle* 15 menit (`15m`), menerapkan manajemen risiko institusional dengan hak **Veto mutlak**, serta memelihara memori pembelajaran pasca-transaksi (*Dual-Horizon Retrospective Memory*) di database SQLite (mode WAL).
+Bot memantau pair perpetual lewat WebSocket, mengevaluasi struktur market setiap penutupan candle 15 menit (`15m`), lalu mengeksekusi order dengan batas risiko yang dikontrol secara deterministik. Semua riwayat trade dan catatan evaluasi disimpan di SQLite lokal (`data/etrade.db`).
 
----
+## Cara Kerja
 
-## 🧠 Arsitektur 5-Agent AI Trading Council
+Setiap penutupan candle `15m`, kandidat pair dari screener diproses berurutan oleh 5 modul di `src/backend/agents/`:
 
-Setiap potensi transaksi pada penutupan *candle* 15 menit dievaluasi secara berurutan oleh 5 agen spesialis yang dikoordinasikan oleh `AgentCouncilCoordinator`:
+1. **Macro Sentiment** (deterministik): membaca funding rate, momentum 24 jam, dan posisi harga terhadap `EMA 200` untuk menentukan kondisi market (`BULLISH`, `BEARISH`, atau `VOLATILE_SIDEWAYS`).
+2. **Quant Strategy** (Groq LLM opsional, ada fallback rule-based): mengecek struktur Order Block, Fair Value Gap (FVG), `EMA 200`, `RSI (14)`, RVOL, dan `ATR (14)` untuk menyusun setup `LONG`/`SHORT` lengkap dengan Stop Loss dan Take Profit.
+3. **Risk Veto** (deterministik): memvalidasi apakah setup boleh dieksekusi. Order langsung ditolak jika drawdown harian sudah menyentuh batas, rasio Risk-to-Reward di bawah `1:2`, arah transaksi melawan tren makro, atau bot sedang dalam masa jeda setelah 2 loss beruntun. Modul ini juga menghitung ukuran lot untuk modal kecil (`$10-$150`) dan menyesuaikan leverage.
+4. **Execution Sniper** (deterministik): memeriksa spread dan order book imbalance dari `@bookTicker` untuk memilih tipe order (`POST_ONLY` GTX, `LIMIT` GTC, atau `MARKET`).
+5. **Reflection Audit** (jalan setelah posisi ditutup): mencatat ringkasan hasil trade (`WIN`, `LOSS`, `BREAKEVEN`) ke tabel `agent_reflections` di SQLite sebagai referensi evaluasi berikutnya.
 
-### 1. **`MacroSentimentAgent` (Deterministic Regime Analyst — 0 LLM Calls)**:
-   Menganalisis *funding rate*, momentum harga 24 jam, dan jarak terhadap `EMA 200` untuk mengklasifikasikan rezim pasar (`BULLISH`, `BEARISH`, atau `VOLATILE_SIDEWAYS`).
-2. **`QuantStrategyAgent` (Quantitative & SMC Strategist — Primary LLM)**:
-   Mengevaluasi struktur **Smart Money Concepts** (*Order Block* & *Fair Value Gap / FVG* direksional), `EMA 200`, `RSI (14)`, *Relative Volume (RVOL)*, dan `ATR (14)`. Menentukan *Entry*, *Stop Loss* (`1.5%–3.0%` / `2.0x ATR`), dan *Take Profit* dengan rasio minimum **1:2 Risk-to-Reward** (`BR-003`, `BR-022`).
-3. **`RiskVetoAgent` (Deterministic Chief Risk Officer — 0 LLM Calls)**:
-   Memegang **hak Veto mutlak**. Menolak transaksi jika:
-   - *Daily Drawdown* mencapai batas *killswitch* **4.0%** (`BR-002`)
-   - Rasio *Risk-to-Reward* di bawah **1:2** (`BR-003`)
-   - Terjadi *Counter-Trend* terhadap rezim makro (`BR-020`, `BR-024`)
-   - Sedang dalam jeda *Consecutive Loss Circuit Breaker* (2x *loss* berturut-turut = jeda 2 jam)
-   - Menghitung ukuran posisi (*lot sizing*) untuk profil modal `$10–$150` (`minNotional` promotion) dan *leverage* dinamis (`2x`–`5x`, batas atas `5x`).
-4. **`ExecutionSniperAgent` (Deterministic Order Flow Router — 0 LLM Calls)**:
-   Menganalisis *bid-ask spread* dan *Order Book Imbalance (OBI)* dari `@bookTicker` untuk memilih tipe eksekusi optimal (`POST_ONLY` GTX, `LIMIT` GTC, atau `MARKET`) beserta `suggested_price` terkuantisasi `tick_size`.
-5. **`ReflectionAuditAgent` (Post-Trade Auditor & Continuous Learner — LLM on Close)**:
-   Melakukan audit *post-mortem* otomatis setiap kali transaksi ditutup (`WIN`, `LOSS`, `BREAKEVEN`), menyimpan evaluasi ke tabel `agent_reflections` dengan firewall sanitasi, dan menyuntikkan pelajaran historis (*Dual-Horizon Retrospective Memory*) ke evaluasi transaksi berikutnya.
+Jika `GROQ_API_KEY` tidak diisi atau API sedang limit/offline, bot otomatis beralih ke logika rule-based tanpa menghentikan loop monitoring.
 
----
+## Pengaturan Risiko Default
 
-## 🛡️ Fitur Keamanan & Manajemen Risiko Institusional
+Parameter ini bisa diubah lewat `.env`:
 
-- **Multi-Tier AI Inference Cascade**:
-  - **Tier 1A**: Groq Cloud LPU Primary (`openai/gpt-oss-120b`) — inferensi ultra-cepat `< 400ms` (1 call per evaluasi candle di `QuantStrategyAgent`)
-  - **Tier 1B**: Groq Cloud LPU Fast Fallback (`openai/gpt-oss-20b`) saat *rate limit* (`429`)
-  - **Tier 2**: Deterministic Algorithmic Rule-Based Fallback (memastikan sistem tidak pernah mati meski tanpa koneksi LLM)
-- **2-Stage Dynamic Profit Protection (`BR-015`)**:
-  - **Stage 1 (Breakeven Ratchet)**: Menggeser *Stop Loss* ke harga *Entry + Fee Buffer* saat profit mencapai `+0.85R` (mengunci *Zero Risk*).
-  - **Stage 2 (ATR Trailing Stop)**: Mengaktifkan *Trailing Stop* dinamis (`1.2x ATR` di belakang harga puncak) saat profit mencapai `+1.5R`.
-- **Self-Healing Position Reconciliation (`BR-009`)**:
-  Sinkronisasi 2 arah otomatis antara posisi aktif Binance Futures dan database SQLite saat *startup* maupun *runtime* (menutup *ghost trades* dan mengadopsi posisi yatim dengan proteksi Algo Order `STOP_MARKET` & `TAKE_PROFIT_MARKET`).
-- **All-Perp Stage 0–2 Market Funnel & Real OHLCV Backtester**:
-  Stage 0 `/fapi/v1/exchangeInfo` (6h TTL), Stage 1 `!ticker@arr` All-Perp Radar, dan Stage 2 Top-12 `@kline_15m` + `@bookTicker` ter-multiplex untuk modal `$10–$150`, dilengkapi **15m OHLCV Candle Backtester** (`POST /api/v1/backtest/run`) dan **Historical Trade Audit** (`GET /api/v1/trades/audit`).
-- **Emergency Panic Button & Daily Killswitch**:
-  Tombol **KILLSWITCH** satu klik di dashboard web untuk membatalkan seluruh *open order* dan menutup semua posisi terbuka secara instan.
+| Parameter | Nilai Default | Keterangan |
+| :--- | :--- | :--- |
+| Risiko per trade | `1.5%` (maks `$35`) | Batas rugi per posisi terhadap total equity |
+| Jarak Stop Loss | `1.5%` - `3.0%` | Disesuaikan dengan ATR, tidak boleh di bawah 1.5% |
+| Risk-to-Reward minimum | `1:2` (`2.0`) | Take Profit minimal 2x jarak Stop Loss |
+| Leverage | `2x` - `5x` | Dihitung dinamis dari jarak SL, dibatasi maksimal `5x` |
+| Daily drawdown killswitch | `4.0%` | Menghentikan entri baru selama 24 jam jika tercapai |
+| Breakeven ratchet | `+0.85R` | Menggeser SL ke harga entri + buffer fee |
+| ATR trailing stop | `+1.5R` | Mulai trailing `1.2x ATR` di belakang harga puncak |
+| Cooldown setelah exit | `30 menit` | Jeda wajib sebelum mengevaluasi setup baru |
 
----
+Selain itu, tersedia tombol **KILLSWITCH** di navbar dashboard untuk membatalkan semua open order dan menutup posisi aktif seketika lewat `POST /api/v1/panic`, serta sinkronisasi ulang posisi Binance-SQLite saat startup.
 
-## 🚀 Cara Menjalankan (Single-Terminal Launcher)
+## Kebutuhan
 
-### 1. Konfigurasi `.env`
-Salin `.env.example` menjadi `.env` (otomatis dibuat jika belum ada saat menjalankan `run.py`):
+- Python `3.11+`
+- Node.js `20+`
+- API Key Binance Futures (disarankan mulai dari **Testnet**)
+- Groq API Key (opsional, untuk inference LLM di `QuantStrategyAgent` dan `ReflectionAuditAgent`)
+- Discord Webhook URL (opsional, untuk notifikasi entri/exit/error)
+
+## Menjalankan Secara Lokal
+
+### 1. Siapkan `.env`
+
 ```bash
 cp .env.example .env
 ```
-Isi kredensial **Binance Futures Testnet / Live**, **Groq API Key** (opsional untuk mode hybrid), dan **Discord Webhook URL** di file `.env`.
 
-### 2. Menjalankan eTrade
-Gunakan *launcher* satu klik pada Windows PowerShell:
+Isi `TESTNET_API_KEY` dan `TESTNET_API_SECRET` di `.env` (default `TRADING_MODE=testnet`). Kalau file `.env` belum ada, `run.py` juga akan menyalin `.env.example` secara otomatis saat pertama kali dijalankan.
+
+### 2. Jalankan Backend & Dashboard
+
+Di Windows PowerShell:
+
 ```powershell
 .\start_etrade.ps1
-# atau
+# atau langsung:
 python run.py
 ```
-Perintah di atas akan:
-1. Menjalankan **Next.js 15 Web Dashboard** di *background* pada `http://localhost:3000`
-2. Membuka *browser* secara otomatis ke `http://localhost:3000`
-3. Menjalankan **FastAPI Backend & Autonomous TradingBot** di terminal utama pada `http://127.0.0.1:5000`
 
-> **Catatan Operasional 24/7**: Anda bebas menutup tab *browser* kapan saja. Selama terminal utama tetap berjalan, `eTrade` tetap aktif memantau pasar, mengelola *Stop Loss / Take Profit*, dan mengirim notifikasi ke Discord.
+Perintah tersebut menjalankan dashboard Next.js di `http://localhost:3000` (background) dan backend FastAPI + bot di `http://127.0.0.1:5000` (foreground). Tab browser bisa ditutup kapan saja; bot tetap jalan selama proses `run.py` di terminal masih aktif.
 
-### 3. Cek Status & Menghentikan Sistem
+Untuk mengecek status atau menghentikan proses:
+
 ```powershell
-# Cek status sistem & posisi terbuka via CLI
 python run.py --status
 
-# Menghentikan seluruh proses backend (:5000) & frontend (:3000)
 .\stop_etrade.ps1
-# atau
+# atau:
 python run.py --stop
 ```
 
----
+### Alternatif Docker
 
-## 🧪 Pengujian & Audit Keamanan
+```bash
+docker compose -f infra/docker/docker-compose.yml up -d --build
+```
 
-Jalankan seluruh rangkaian pengujian (*231 Unit & Integration Tests*) dan pemindaian keamanan:
+## Pengujian & Audit
+
 ```powershell
-# Jalankan test suite lengkap
+# Jalankan unit & integration tests (terisolasi dari DB produksi)
 python -m pytest tests -q
 
-# Jalankan audit performa trading mendalam dari SQLite
+# Cek ringkasan performa & statistik trade dari SQLite
 python scripts/deep_bot_audit.py
 
-# Jalankan pemindaian kebocoran kredensial (SecOps)
+# Pindai kebocoran API key atau kredensial di codebase
 python scripts/secret_scan.py
 ```
 
----
+Untuk verifikasi frontend di `src/frontend/`:
 
-## 📂 Struktur Direktori Proyek
+```powershell
+npx tsc --noEmit
+npm run lint
+npm run build
+```
+
+## Struktur Direktori
 
 ```text
 eTrade/
-├── contracts/
-│   └── openapi.yaml             # Kontrak REST & WebSocket API (OpenAPI 3.1.0)
-├── data/
-│   └── etrade.db                # Database SQLite WAL (trades, agent_logs, reflections, pnl_snapshots)
-├── docs/                        # Living Documentation (PRD, ARCHITECTURE, DESIGN, SCHEMA, RULES) & archive/handoffs/
-├── infra/                       # Konfigurasi Docker
+├── contracts/openapi.yaml       # Spesifikasi REST API & WebSocket
+├── data/etrade.db               # Database SQLite WAL (dibuat saat runtime, gitignored)
+├── docs/                        # Catatan arsitektur, aturan trading, dan skema DB
+├── infra/docker/                # Dockerfile backend/frontend & docker-compose.yml
 ├── scripts/
-│   ├── deep_bot_audit.py        # Utilitas audit statistik & performa trading SQLite
-│   └── secret_scan.py           # Pemindai keamanan kredensial & API key
+│   ├── deep_bot_audit.py        # Laporan statistik trade dari SQLite
+│   └── secret_scan.py           # Pemindai kredensial hardcoded
 ├── src/
-│   ├── backend/                 # FastAPI Server, TradingBot, 5-Agent Council, & Binance Services
-│   └── frontend/                # Next.js 15 App Router Dashboard (Tailwind CSS v4)
-├── tests/
-│   ├── integration/             # Pengujian endpoint REST API & alur kerja bot
-│   └── unit/                    # Pengujian unit terisolasi per domain
-├── run.py                       # Single-Terminal CLI Launcher & Process Manager
-├── start_etrade.ps1             # PowerShell One-Click Launcher
-└── stop_etrade.ps1              # PowerShell Graceful Stopper
+│   ├── backend/                 # FastAPI, TradingBot, 5 modul agent, & client Binance
+│   └── frontend/                # Dashboard Next.js 15 + Tailwind CSS v4
+├── tests/                       # Suite pytest (unit & integration)
+├── run.py                       # Launcher CLI (start, --status, --stop)
+├── start_etrade.ps1             # Shortcut launcher PowerShell
+└── stop_etrade.ps1              # Shortcut stop PowerShell
 ```
+
+## Disclaimer
+
+Proyek ini dibuat untuk keperluan pribadi dan eksplorasi teknis. Perdagangan crypto futures berisiko tinggi; selalu uji konfigurasi Anda di Binance Testnet dan pahami kode sebelum menjalankannya dengan dana riil.
+
+## Lisensi
+
+Dirilis di bawah lisensi [MIT](LICENSE).
