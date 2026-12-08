@@ -14,6 +14,7 @@ from src.backend.utils.indicators import (
     detect_fvg_directional,
     detect_order_block_directional,
 )
+from src.backend.utils.precision import round_dynamic_value
 
 logger = logging.getLogger("MarketScreener")
 
@@ -40,7 +41,6 @@ class MarketScreener:
         watchlist_mode: Optional[str] = None,
         top_k_limit: int = 12,
         min_24h_quote_volume: float = 1000000.0,
-        min_listing_age_days: int = 7
     ):
         self.client = binance_client
         self._explicit_watchlist = watchlist is not None
@@ -58,44 +58,6 @@ class MarketScreener:
         self.watchlist_mode = (watchlist_mode or os.getenv("WATCHLIST_MODE", "ALL")).upper()
         self.top_k_limit = int(top_k_limit or int(os.getenv("TOP_K_SCREEN_LIMIT", "12")))
         self.min_24h_quote_volume = float(min_24h_quote_volume or float(os.getenv("MIN_24H_QUOTE_VOLUME", "1000000.0")))
-        self.min_listing_age_days = int(min_listing_age_days or int(os.getenv("MIN_LISTING_AGE_DAYS", "7")))
-
-    def _round_dynamic(self, symbol: str, val: float, reference_price: Optional[float] = None, extra_decimals: int = 0) -> float:
-        """Rounds indicator or price values dynamically using SymbolSpec tick_size or price magnitude (up to 8 decimals)."""
-        v = float(val or 0.0)
-        if v == 0.0:
-            return 0.0
-        spec = None
-        if hasattr(self.client, "get_symbol_spec"):
-            try:
-                sp = self.client.get_symbol_spec(symbol)
-                if hasattr(sp, "price_precision") and isinstance(sp.price_precision, int):
-                    spec = sp
-            except Exception:
-                spec = None
-        elif hasattr(self.client, "symbol_specs") and isinstance(getattr(self.client, "symbol_specs", None), dict):
-            sp = self.client.symbol_specs.get((symbol or "").upper())
-            if hasattr(sp, "price_precision") and isinstance(sp.price_precision, int):
-                spec = sp
-
-        if spec is not None:
-            prec = min(8, max(2, spec.price_precision + extra_decimals))
-            return round(v, prec)
-
-        ref_p = float(reference_price) if (reference_price is not None and reference_price > 0) else abs(v)
-        if ref_p < 0.001:
-            base_dec = 8
-        elif ref_p < 0.01:
-            base_dec = 7
-        elif ref_p < 0.1:
-            base_dec = 6
-        elif ref_p < 1.0:
-            base_dec = 5
-        elif ref_p < 10.0:
-            base_dec = 4
-        else:
-            base_dec = 2
-        return round(v, min(8, base_dec + extra_decimals))
 
     def get_session_info(self) -> Dict[str, Any]:
         """Calculates current market sessions based on UTC and WIB (UTC+7) time."""
@@ -104,7 +66,8 @@ class MarketScreener:
         now_wib = now_utc + timedelta(hours=7)
 
         # Global Session Definitions (UTC)
-        is_asia = 0.0 <= hour_utc < 8.0          # 07:00 - 15:00 WIB
+        is_asia = 0.0 <= hour_utc < 8.0          # 07:00 - 15:00 WIB (display window)
+        is_asia_defense = 0.0 <= hour_utc < 6.0  # 07:00 - 13:00 WIB (BR-021 low-liquidity defense)
         is_london = 7.0 <= hour_utc < 15.0       # 14:00 - 22:00 WIB (Peak Liquidity Open @ 14:00 WIB)
         is_new_york = 13.0 <= hour_utc < 21.0    # 20:00 - 04:00 WIB
 
@@ -129,6 +92,7 @@ class MarketScreener:
             "hour_utc": round(hour_utc, 2),
             "active_session": active_session,
             "is_asia": is_asia,
+            "is_asia_defense": is_asia_defense,
             "is_london": is_london,
             "is_new_york": is_new_york,
             "is_london_open_prime": is_london_open_prime,
@@ -211,7 +175,7 @@ class MarketScreener:
             # Technicals: True EMA 200 calculated over candle history
             ema_200 = calculate_ema(closes, 200)
             rsi = calculate_rsi(closes, 14)
-            atr = calculate_atr(highs, lows, closes, 14, fallback_default=10.0)
+            atr = calculate_atr(highs, lows, closes, 14)
             atr_pct = round((atr / current_price) * 100.0, 2) if current_price > 0 else 0.0
             vol_sma = sum(volumes[-20:]) / min(len(volumes), 20)
             cur_volume = volumes[-1]
@@ -239,11 +203,21 @@ class MarketScreener:
             elif 45 <= rsi <= 55:
                 score += 0
 
-            # SMC component
-            if ob_detected:
-                score += 25 if current_price > ema_200 else -25
-            if fvg_detected:
-                score += 20 if current_price > ema_200 else -20
+            # Directional SMC component (opposing simultaneous signals cancel to 0)
+            bullish_ob = bool(ob_info.get("bullish_ob", False))
+            bearish_ob = bool(ob_info.get("bearish_ob", False))
+            bullish_fvg = bool(fvg_info.get("bullish_fvg", False))
+            bearish_fvg = bool(fvg_info.get("bearish_fvg", False))
+
+            if bullish_ob and not bearish_ob:
+                score += 25
+            elif bearish_ob and not bullish_ob:
+                score -= 25
+
+            if bullish_fvg and not bearish_fvg:
+                score += 20
+            elif bearish_fvg and not bullish_fvg:
+                score -= 20
 
             # RVOL component
             if rvol > 1.3:
@@ -301,7 +275,7 @@ class MarketScreener:
                 capital_eligible = False
                 capital_lock_reason = (
                     f"Equity (${current_equity:.2f}) is below ${self.btc_min_equity:.0f} minimum threshold. "
-                    f"Locked to preserve 1% risk rule on 0.001 BTC lot size."
+                    f"Locked to preserve 1.5% risk rule on 0.001 BTC lot size."
                 )
             elif hasattr(self.client, "evaluate_capital_eligibility"):
                 try:
@@ -327,12 +301,12 @@ class MarketScreener:
 
             return {
                 "symbol": symbol,
-                "price": self._round_dynamic(symbol, current_price, reference_price=current_price),
+                "price": round_dynamic_value(self.client, symbol, current_price, reference_price=current_price),
                 "change_24h_pct": round(change_24h_pct, 2),
                 "rsi": round(rsi, 1),
-                "ema_200": self._round_dynamic(symbol, ema_200, reference_price=current_price),
+                "ema_200": round_dynamic_value(self.client, symbol, ema_200, reference_price=current_price),
                 "ema_status": "ABOVE" if current_price >= ema_200 else "BELOW",
-                "atr": self._round_dynamic(symbol, atr, reference_price=current_price, extra_decimals=1),
+                "atr": round_dynamic_value(self.client, symbol, atr, reference_price=current_price, extra_decimals=1),
                 "atr_pct": atr_pct,
                 "rvol": round(rvol, 2),
                 "fvg_detected": fvg_detected,
@@ -449,7 +423,7 @@ class MarketScreener:
                 capital_eligible = False
                 capital_lock_reason = (
                     f"Equity (${current_equity:.2f}) is below ${self.btc_min_equity:.0f} minimum threshold. "
-                    f"Locked to preserve 1% risk rule on 0.001 BTC lot size."
+                    f"Locked to preserve 1.5% risk rule on 0.001 BTC lot size."
                 )
             elif hasattr(self.client, "evaluate_capital_eligibility"):
                 try:
@@ -561,7 +535,11 @@ class MarketScreener:
             # Primary/Alpha Tier (SOLUSDT & $5-minNotional altcoin perps): threshold is 40.0 (or asian_session_confluence_min=60.0 in Asian session 00:00 - 06:00 UTC).
             # Secondary Major Cap Tier (BTCUSDT, ETHUSDT, BNBUSDT): threshold is elevated to 65.0 (or 75.0 in Asian session).
             hour_utc = session_info.get("hour_utc", 12.0)
-            is_asia_tight = (0.0 <= hour_utc < 6.0)
+            is_asia_tight = (
+                bool(session_info.get("is_asia_defense"))
+                if "is_asia_defense" in session_info
+                else (0.0 <= hour_utc < 6.0)
+            )
             sol_min_score = self.asian_session_confluence_min if (self.asian_session_defense_enabled and is_asia_tight) else 40.0
             secondary_min_score = max(self.asian_session_confluence_min + 15.0, 75.0) if (self.asian_session_defense_enabled and is_asia_tight) else 65.0
 
@@ -580,11 +558,25 @@ class MarketScreener:
                         sol_actionable = item
 
             # Alpha Tier Selection (BR-024):
-            # In legacy watchlist mode (or when SOL beats/ties altcoins over BTC/ETH), SOL takes priority over BTC/ETH.
-            if sol_actionable and (not use_dynamic_funnel or not actionable_eligible or abs(sol_actionable.get("confluence_score", 0)) >= abs(actionable_eligible[0].get("confluence_score", 0))):
-                best_setup = sol_actionable
+            # Actionable SOLUSDT strictly takes priority over secondary majors (BTC, ETH, BNB) in all modes;
+            # in ALL mode, another non-major altcoin can beat SOL only with a strictly higher confluence score.
+            non_major_actionable = [
+                item for item in actionable_eligible
+                if not any(m in item.get("symbol", "").upper() for m in ("BTC", "ETH", "BNB"))
+            ]
+            non_major_actionable.sort(key=lambda x: abs(x.get("confluence_score", 0)), reverse=True)
+            actionable_eligible.sort(key=lambda x: abs(x.get("confluence_score", 0)), reverse=True)
+
+            if sol_actionable:
+                if not use_dynamic_funnel:
+                    best_setup = sol_actionable
+                else:
+                    top_non_major = non_major_actionable[0] if non_major_actionable else sol_actionable
+                    if abs(sol_actionable.get("confluence_score", 0)) >= abs(top_non_major.get("confluence_score", 0)):
+                        best_setup = sol_actionable
+                    else:
+                        best_setup = top_non_major
             elif actionable_eligible:
-                actionable_eligible.sort(key=lambda x: abs(x.get("confluence_score", 0)), reverse=True)
                 best_setup = actionable_eligible[0]
             else:
                 best_setup = eligible_items[0] if eligible_items else (sorted_items[0] if sorted_items else None)
@@ -614,36 +606,3 @@ class MarketScreener:
             return self.latest_report
         finally:
             self.is_scanning = False
-
-    def _calculate_ema(self, values: List[float], period: int) -> float:
-        return calculate_ema(values, period)
-
-    def _calculate_rsi(self, values: List[float], period: int = 14) -> float:
-        return calculate_rsi(values, period)
-
-    def _calculate_atr(self, highs: List[float], lows: List[float], closes: List[float], period: int = 14) -> float:
-        return calculate_atr(highs, lows, closes, period, fallback_default=10.0)
-
-    def _detect_fvg_directional(self, highs: List[float], lows: List[float]) -> Dict[str, bool]:
-        return detect_fvg_directional(highs, lows)
-
-    def _detect_fvg(self, highs: List[float], lows: List[float]) -> bool:
-        return detect_fvg_directional(highs, lows)["fvg_detected"]
-
-    def _detect_order_block_directional(
-        self,
-        closes: List[float],
-        highs: List[float],
-        lows: List[float],
-        volumes: List[float]
-    ) -> Dict[str, bool]:
-        return detect_order_block_directional(closes, highs, lows, volumes)
-
-    def _detect_order_block(
-        self,
-        closes: List[float],
-        highs: List[float],
-        lows: List[float],
-        volumes: List[float]
-    ) -> bool:
-        return detect_order_block_directional(closes, highs, lows, volumes)["order_block_detected"]

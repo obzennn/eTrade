@@ -1,21 +1,23 @@
 import asyncio
+import contextlib
 import logging
 import os
 import time
 from datetime import datetime, timezone
-from typing import Dict, Any, Optional, Set
+from typing import Dict, Any, Optional, Set, List
 
 from src.backend.config.settings import Config, APP_NAME
 from src.backend.core.events import EventBus
 from src.backend.services.db_service import DBService
 from src.backend.services.binance_client import BinanceFuturesClient
-from src.backend.services.execution_service import ExecutionService
+from src.backend.services.execution_service import ExecutionService, is_client_banned
 from src.backend.services.risk_service import RiskService
 from src.backend.services.data_fetcher import DataFetcher
 from src.backend.agents.llm_client import LLMClient
 from src.backend.agents.coordinator import AgentCouncilCoordinator
 from src.backend.services.discord_notifier import DiscordNotifier
 from src.backend.services.market_screener import MarketScreener
+from src.backend.utils.indicators import calculate_atr
 
 logger = logging.getLogger("TradingBot")
 
@@ -60,7 +62,6 @@ class TradingBot:
         self.db = DBService(self.config.DB_PATH)
 
         # Binance Futures Exchange Client
-        self.exchange_provider = "binance"
         api_key = self.config.TESTNET_API_KEY if self.config.is_testnet else self.config.BINANCE_API_KEY
         api_secret = self.config.TESTNET_API_SECRET if self.config.is_testnet else self.config.BINANCE_API_SECRET
         self.binance_client = BinanceFuturesClient(
@@ -69,7 +70,6 @@ class TradingBot:
             testnet=self.config.is_testnet,
             event_bus=self.event_bus
         )
-        self.exchange_client = self.binance_client
         logger.info(f"[ROUTER] Bound to Binance USD-M Futures (Testnet={self.config.is_testnet})")
 
         # AI Council Engine (Groq Cloud LPU + Deterministic Algorithmic Fallback)
@@ -126,36 +126,27 @@ class TradingBot:
         # Multi-Asset Market Screener (All-Perp Stage 0-2 Funnel & Session Intelligence - TR-034 / TR-036)
         watchlist_mode = getattr(self.config, "WATCHLIST_MODE", "ALL").upper()
         screener_watchlist = None if watchlist_mode == "ALL" else getattr(self.config, "WATCHLIST", None)
-        try:
-            self.market_screener = MarketScreener(
-                binance_client=self.binance_client,
-                watchlist=screener_watchlist,
-                interval=self.config.TIMEFRAME,
-                btc_min_equity=getattr(self.config, "BTC_MIN_EQUITY_THRESHOLD", 300.0),
-                asian_session_defense_enabled=self.config.ASIAN_SESSION_DEFENSE_ENABLED,
-                asian_session_confluence_min=self.config.ASIAN_SESSION_CONFLUENCE_MIN,
-                data_fetcher=self.data_fetcher,
-                report_ttl_seconds=30.0,
-                watchlist_mode=watchlist_mode,
-                top_k_limit=getattr(self.config, "TOP_K_SCREEN_LIMIT", 12),
-                min_24h_quote_volume=getattr(self.config, "MIN_24H_QUOTE_VOLUME", 1000000.0),
-                min_listing_age_days=getattr(self.config, "MIN_LISTING_AGE_DAYS", 7),
-            )
-        except TypeError:
-            self.market_screener = MarketScreener(
-                binance_client=self.binance_client,
-                watchlist=screener_watchlist,
-                interval=self.config.TIMEFRAME,
-                btc_min_equity=getattr(self.config, "BTC_MIN_EQUITY_THRESHOLD", 300.0),
-                asian_session_defense_enabled=self.config.ASIAN_SESSION_DEFENSE_ENABLED,
-                asian_session_confluence_min=self.config.ASIAN_SESSION_CONFLUENCE_MIN,
-                data_fetcher=self.data_fetcher
-            )
+        self.market_screener = MarketScreener(
+            binance_client=self.binance_client,
+            watchlist=screener_watchlist,
+            interval=self.config.TIMEFRAME,
+            btc_min_equity=getattr(self.config, "BTC_MIN_EQUITY_THRESHOLD", 300.0),
+            asian_session_defense_enabled=self.config.ASIAN_SESSION_DEFENSE_ENABLED,
+            asian_session_confluence_min=self.config.ASIAN_SESSION_CONFLUENCE_MIN,
+            data_fetcher=self.data_fetcher,
+            report_ttl_seconds=30.0,
+            watchlist_mode=watchlist_mode,
+            top_k_limit=getattr(self.config, "TOP_K_SCREEN_LIMIT", 12),
+            min_24h_quote_volume=getattr(self.config, "MIN_24H_QUOTE_VOLUME", 1000000.0),
+        )
         self.last_screen_time: float = 0.0
         self.last_heartbeat_time: float = time.time()
         self.last_terminal_heartbeat: float = 0.0
         self.evaluating_trade = False
         self.last_evaluated_candle_time: Optional[int] = None
+        self._last_evaluated_candle_by_symbol: Dict[str, Optional[int]] = {}
+        self._symbol_switch_lock: Optional[asyncio.Lock] = None
+        self._symbol_switch_lock_loop: Optional[asyncio.AbstractEventLoop] = None
         self.last_evaluation_time: float = 0.0
         self.last_trade_closed_time: float = 0.0
         self.active_trade_peaks: Dict[int, Dict[str, Any]] = {}
@@ -171,25 +162,31 @@ class TradingBot:
         self.event_bus.subscribe("position_reconciled", self._on_position_reconciled)
         self.event_bus.subscribe("api_rate_limit", self._on_api_rate_limit)
 
+    def _get_symbol_switch_lock(self) -> asyncio.Lock:
+        """Returns a loop-safe lock serializing active symbol switches and candle gate resets."""
+        try:
+            cur_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            cur_loop = None
+        if self._symbol_switch_lock is None or (cur_loop is not None and self._symbol_switch_lock_loop is not cur_loop):
+            self._symbol_switch_lock = asyncio.Lock()
+            self._symbol_switch_lock_loop = cur_loop
+        return self._symbol_switch_lock
+
+    async def _switch_active_symbol(self, target_symbol: str) -> None:
+        """Atomically switches active symbol, updates per-symbol candle gate, and switches DataFetcher stream."""
+        target_sym = str(target_symbol).upper()
+        async with self._get_symbol_switch_lock():
+            self.config.SYMBOL = target_sym
+            self.last_evaluated_candle_time = self._last_evaluated_candle_by_symbol.get(target_sym)
+            await self.data_fetcher.switch_symbol(target_sym)
+
     def _spawn_background_task(self, coro) -> asyncio.Task:
         """Spawns background task and retains strong reference to prevent GC eviction."""
         task = asyncio.create_task(coro)
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
         return task
-
-    def _round_price(self, symbol: str, price: float) -> float:
-        """Rounds price using exchange client tick_size spec with safe dynamic sub-cent fallback."""
-        if hasattr(self.binance_client, "round_price"):
-            try:
-                rp = self.binance_client.round_price(symbol, price)
-                if isinstance(rp, (int, float)) and not isinstance(rp, bool):
-                    return float(rp)
-            except Exception:
-                pass
-        p = float(price)
-        dec = 7 if p < 0.001 else (6 if p < 0.01 else (5 if p < 0.1 else 4))
-        return round(p, dec)
 
     async def _on_trade_executed(self, data: Dict[str, Any]):
         try:
@@ -205,6 +202,9 @@ class TradingBot:
         try:
             self.last_trade_closed_time = time.time()
             self.last_evaluated_candle_time = None
+            closed_sym = str(data.get("symbol") or "").upper()
+            if closed_sym:
+                self._last_evaluated_candle_by_symbol.pop(closed_sym, None)
             # 1. Immediately force update equity metrics so UI and risk engine reflect realized balance
             await self.risk_service.update_equity_metrics(force=True)
             # 2. Send Discord notification
@@ -439,75 +439,225 @@ class TradingBot:
                 f"[Startup Alignment] Active position detected in {target_sym}. "
                 f"Aligning active trading focus: {self.config.SYMBOL} -> {target_sym}"
             )
-            self.config.SYMBOL = target_sym
-            await self.data_fetcher.switch_symbol(target_sym)
+            await self._switch_active_symbol(target_sym)
 
         # 3. Adopt Orphaned Binance Positions
         for sym, p in active_binance_symbols.items():
             if sym not in open_sqlite_symbols:
-                side = p["side"]
-                size = p["size"]
-                entry_price = p["entry_price"]
-                # Establish safe 1.5% SL and 3.0% TP brackets (2:1 RR) formatted to tick size
-                if side == "LONG":
-                    sl = self.binance_client.round_price(sym, entry_price * 0.985)
-                    tp = self.binance_client.round_price(sym, entry_price * 1.030)
-                else:
-                    sl = self.binance_client.round_price(sym, entry_price * 1.015)
-                    tp = self.binance_client.round_price(sym, entry_price * 0.970)
+                await self._adopt_orphaned_position(sym, p, switch_focus=True, source_label="startup")
 
+    async def _adopt_orphaned_position(
+        self,
+        symbol: str,
+        pos: Dict[str, Any],
+        switch_focus: bool = False,
+        source_label: str = "startup",
+    ) -> int:
+        """Adopts an untracked exchange position into SQLite, places missing Algo SL/TP brackets, and notifies UI."""
+        side = pos["side"]
+        size = pos["size"]
+        entry_price = pos["entry_price"]
+        if side == "LONG":
+            sl = self.binance_client.round_price(symbol, entry_price * 0.985)
+            tp = self.binance_client.round_price(symbol, entry_price * 1.030)
+        else:
+            sl = self.binance_client.round_price(symbol, entry_price * 1.015)
+            tp = self.binance_client.round_price(symbol, entry_price * 0.970)
+
+        logger.warning(
+            f"[Self-Healing] Found orphaned Binance position ({source_label}): {side} {symbol} {size} @ ${entry_price:.2f}. "
+            f"Adopting into active tracking with SL=${sl:.2f}, TP=${tp:.2f}."
+        )
+        trade_id = await self.db.record_trade_entry(
+            symbol=symbol,
+            side=side,
+            entry_price=entry_price,
+            qty=size,
+            stop_loss=sl,
+            take_profit=tp,
+        )
+
+        if switch_focus and self.config.SYMBOL != symbol:
+            logger.info(f"[Self-Healing] Switching active trading focus to adopted position: {self.config.SYMBOL} -> {symbol}")
+            await self._switch_active_symbol(symbol)
+
+        try:
+            algo_orders = await self.binance_client.get_open_algo_orders(symbol)
+            if not algo_orders:
+                close_side = "BUY" if side == "SHORT" else "SELL"
+                await self.binance_client.create_algo_order(
+                    symbol=symbol,
+                    side=close_side,
+                    order_type="STOP_MARKET",
+                    trigger_price=sl,
+                    close_position=True,
+                )
+                await self.binance_client.create_algo_order(
+                    symbol=symbol,
+                    side=close_side,
+                    order_type="TAKE_PROFIT_MARKET",
+                    trigger_price=tp,
+                    close_position=True,
+                )
+                logger.info(
+                    f"[Self-Healing] Placed protective Algo Orders (SL=${sl}, TP=${tp}) for {source_label}-adopted {symbol}."
+                )
+        except Exception as algo_err:
+            logger.warning(
+                f"[Self-Healing] Could not place protective Algo Orders for {source_label}-adopted {symbol}: {algo_err}"
+            )
+
+        recon_payload = {
+            "trade_id": trade_id,
+            "symbol": symbol,
+            "side": side,
+            "size": size,
+            "entry_price": entry_price,
+            "stop_loss": sl,
+            "take_profit": tp,
+        }
+        await self.event_bus.emit("position_reconciled", recon_payload)
+        return trade_id
+
+    def _symbol_lock(self, symbol: str):
+        """Returns execution_service's per-symbol lock when available, else nullcontext for legacy mocks."""
+        get_lock = getattr(getattr(self, "execution_service", None), "get_symbol_lock", None)
+        if callable(get_lock):
+            return get_lock(symbol)
+        return contextlib.nullcontext()
+
+    async def _sync_protective_sl_ratchet(
+        self,
+        trade_id: int,
+        symbol: str,
+        side: str,
+        qty: float,
+        new_sl: float,
+        has_binance_pos: bool,
+        trade: Dict[str, Any],
+        current_price: float,
+        exit_reason: str,
+    ) -> str:
+        """
+        Safely ratchets exchange-side Algo Stop-Loss (BF-02):
+        1. Paper mode returns UPDATED immediately.
+        2. Queries existing openAlgoOrders (raising on error/ban -> DEFERRED).
+        3. Places replacement STOP_MARKET (quantity + reduceOnly=True, avoiding -4130) FIRST.
+        4. Handles -2021 immediate trigger via atomic exchange-first market close.
+        5. Only after replacement succeeds, cancels superseded STOP_MARKET algoIds individually
+           (never calling cancel_all_algo_orders, and never touching TAKE_PROFIT_MARKET).
+        Returns: "UPDATED" | "DEFERRED" | "TRIGGERED_CLOSED".
+        """
+        if not self.binance_client.api_key:
+            return "UPDATED"
+        if is_client_banned(self.binance_client) or not has_binance_pos:
+            return "DEFERRED"
+
+        try:
+            try:
+                algo_orders = await self.binance_client.get_open_algo_orders(symbol, raise_on_error=True)
+            except TypeError:
+                algo_orders = await self.binance_client.get_open_algo_orders(symbol)
+        except Exception as e:
+            logger.warning(f"Deferring SL ratchet for {symbol} #{trade_id}: could not query openAlgoOrders: {e}")
+            return "DEFERRED"
+
+        if not isinstance(algo_orders, list):
+            logger.warning(f"Deferring SL ratchet for {symbol} #{trade_id}: unexpected openAlgoOrders type {type(algo_orders)}.")
+            return "DEFERRED"
+
+        old_sl_ids = [
+            o["algoId"]
+            for o in algo_orders
+            if isinstance(o, dict)
+            and str(o.get("orderType") or o.get("type") or "").upper() == "STOP_MARKET"
+            and o.get("algoId") is not None
+        ]
+
+        rounded_sl = new_sl
+        if hasattr(self.binance_client, "round_price"):
+            try:
+                rp = self.binance_client.round_price(symbol, new_sl)
+                if isinstance(rp, (int, float)):
+                    rounded_sl = rp
+            except Exception:
+                pass
+
+        rounded_qty = qty
+        if hasattr(self.binance_client, "round_quantity"):
+            try:
+                rq = self.binance_client.round_quantity(symbol, qty)
+                if isinstance(rq, (int, float)):
+                    rounded_qty = rq
+            except Exception:
+                pass
+
+        close_side = "SELL" if side == "LONG" else "BUY"
+        try:
+            await self.binance_client.create_algo_order(
+                symbol=symbol,
+                side=close_side,
+                order_type="STOP_MARKET",
+                trigger_price=rounded_sl,
+                quantity=rounded_qty,
+                reduce_only=True,
+                close_position=False,
+            )
+        except Exception as e:
+            err_str = str(e).lower()
+            if "-2021" in err_str or "immediately trigger" in err_str:
                 logger.warning(
-                    f"[Self-Healing] Found orphaned Binance position: {side} {sym} {size} @ ${entry_price:.2f}. "
-                    f"Adopting into active tracking with SL=${sl:.2f}, TP=${tp:.2f}."
+                    f"Ratcheted SL ${rounded_sl} triggered immediately (-2021) for {symbol} #{trade_id}; "
+                    f"executing atomic market exit."
                 )
-                trade_id = await self.db.record_trade_entry(
-                    symbol=sym,
-                    side=side,
-                    entry_price=entry_price,
-                    qty=size,
-                    stop_loss=sl,
-                    take_profit=tp
-                )
+                if is_client_banned(self.binance_client):
+                    return "DEFERRED"
+                async with self._symbol_lock(symbol):
+                    try:
+                        await self.binance_client.close_position_market(symbol, side, qty)
+                    except Exception as close_err:
+                        c_msg = str(close_err).lower()
+                        if "-2022" not in c_msg and "reduceonly" not in c_msg:
+                            logger.warning(
+                                f"Failed market-closing {symbol} #{trade_id} on -2021 ratchet: {close_err}. "
+                                f"Keeping existing SL intact and deferring."
+                            )
+                            return "DEFERRED"
 
-                # Ensure active symbol matches the adopted position
-                if self.config.SYMBOL != sym:
-                    logger.info(f"[Self-Healing] Switching active trading focus to adopted position: {self.config.SYMBOL} -> {sym}")
-                    self.config.SYMBOL = sym
-                    await self.data_fetcher.switch_symbol(sym)
+                    self.active_trade_peaks.pop(trade_id, None)
+                    self._last_deferred_close_warn.pop(trade_id, None)
+                    holding_time_min = 15.0
+                    parsed_t = _parse_iso_timestamp(trade.get("entry_time") or trade.get("created_at"))
+                    if parsed_t:
+                        holding_time_min = max(0.5, (datetime.now(timezone.utc) - parsed_t).total_seconds() / 60.0)
+                    await self.execution_service.settle_and_record_exit(
+                        trade=trade,
+                        exit_price=current_price if current_price > 0 else rounded_sl,
+                        exit_reason=exit_reason,
+                        cancel_orders=True,
+                        holding_time_minutes=holding_time_min,
+                    )
+                    return "TRIGGERED_CLOSED"
 
-                # Place protective algo orders on Binance if none currently exist
+            logger.warning(
+                f"Could not place replacement Algo SL (${rounded_sl}) for {symbol} #{trade_id}: {e}. "
+                f"Previous protective SL remains intact."
+            )
+            return "DEFERRED"
+
+        cancel_algo_fn = getattr(self.binance_client, "cancel_algo_order", None)
+        if callable(cancel_algo_fn):
+            for old_id in old_sl_ids:
                 try:
-                    algo_orders = await self.binance_client.get_open_algo_orders(sym)
-                    if not algo_orders:
-                        close_side = "BUY" if side == "SHORT" else "SELL"
-                        await self.binance_client.create_algo_order(
-                            symbol=sym,
-                            side=close_side,
-                            order_type="STOP_MARKET",
-                            trigger_price=sl,
-                            close_position=True
-                        )
-                        await self.binance_client.create_algo_order(
-                            symbol=sym,
-                            side=close_side,
-                            order_type="TAKE_PROFIT_MARKET",
-                            trigger_price=tp,
-                            close_position=True
-                        )
-                        logger.info(f"[Self-Healing] Successfully placed protective Algo Orders (SL=${sl}, TP=${tp}) for {sym} on Binance.")
-                except Exception as e:
-                    logger.warning(f"[Self-Healing] Could not place protective Algo Orders on Binance for {sym}: {e}")
-
-                recon_payload = {
-                    "trade_id": trade_id,
-                    "symbol": sym,
-                    "side": side,
-                    "size": size,
-                    "entry_price": entry_price,
-                    "stop_loss": sl,
-                    "take_profit": tp
-                }
-                await self.event_bus.emit("position_reconciled", recon_payload)
+                    await cancel_algo_fn(symbol, old_id)
+                except Exception as c_err:
+                    logger.warning(f"Failed cancelling old SL algoId={old_id} on {symbol}: {c_err}")
+        elif old_sl_ids:
+            logger.warning(
+                f"cancel_algo_order unavailable; skipping cancellation of old SL algoIds={old_sl_ids} "
+                f"to avoid cancelling newly placed protective SL."
+            )
+        return "UPDATED"
 
     async def _check_active_positions(self, current_price: float, symbol: str, atr: float = 0.0):
         """
@@ -520,90 +670,118 @@ class TradingBot:
             # 1. Fetch open trades from SQLite and open positions from Binance
             open_trades = await self.db.get_open_trades(symbol)
             binance_positions = None
-            if self.binance_client.api_key and not self.binance_client.is_banned():
+            if self.binance_client.api_key and not is_client_banned(self.binance_client):
                 binance_positions = await self.binance_client.get_open_positions(symbol)
 
             # Self-healing: Binance has open position, but SQLite has 0 open trades
             if binance_positions is not None and not open_trades:
                 active_pos = [p for p in binance_positions if p["symbol"] == symbol and p["size"] > 0]
                 if active_pos:
-                    p = active_pos[0]
-                    side = p["side"]
-                    size = p["size"]
-                    entry_price = p["entry_price"]
-                    sl = self.binance_client.round_price(symbol, entry_price * 0.985) if side == "LONG" else self.binance_client.round_price(symbol, entry_price * 1.015)
-                    tp = self.binance_client.round_price(symbol, entry_price * 1.030) if side == "LONG" else self.binance_client.round_price(symbol, entry_price * 0.970)
-                    logger.warning(
-                        f"[Self-Healing] Detected unmonitored Binance position ({side} {symbol} {size}). Auto-adopting."
-                    )
-                    trade_id = await self.db.record_trade_entry(
-                        symbol=symbol,
-                        side=side,
-                        entry_price=entry_price,
-                        qty=size,
-                        stop_loss=sl,
-                        take_profit=tp
-                    )
-                    try:
-                        algo_orders = await self.binance_client.get_open_algo_orders(symbol)
-                        if not algo_orders:
-                            close_side = "BUY" if side == "SHORT" else "SELL"
-                            await self.binance_client.create_algo_order(
-                                symbol=symbol,
-                                side=close_side,
-                                order_type="STOP_MARKET",
-                                trigger_price=sl,
-                                close_position=True
-                            )
-                            await self.binance_client.create_algo_order(
-                                symbol=symbol,
-                                side=close_side,
-                                order_type="TAKE_PROFIT_MARKET",
-                                trigger_price=tp,
-                                close_position=True
-                            )
-                            logger.info(f"[Self-Healing] Placed protective Algo Orders (SL=${sl}, TP=${tp}) for runtime-adopted {symbol}.")
-                    except Exception as algo_err:
-                        logger.warning(f"[Self-Healing] Could not place protective Algo Orders for runtime-adopted {symbol}: {algo_err}")
-                    recon_data = {
-                        "trade_id": trade_id,
-                        "symbol": symbol,
-                        "side": side,
-                        "size": size,
-                        "entry_price": entry_price,
-                        "stop_loss": sl,
-                        "take_profit": tp
-                    }
-                    await self.event_bus.emit("position_reconciled", recon_data)
-                    open_trades = await self.db.get_open_trades(symbol)
+                    async with self._symbol_lock(symbol):
+                        await self._adopt_orphaned_position(symbol, active_pos[0], switch_focus=False, source_label="runtime")
+                        open_trades = await self.db.get_open_trades(symbol)
 
-            # Multi-pair safeguard: check if SQLite has open trades for other symbols that already closed on Binance
-            if self.binance_client.api_key and not self.binance_client.is_banned():
-                all_open = await self.db.get_open_trades()
-                for ot in all_open:
-                    if ot["symbol"] != symbol:
-                        ot_sym = ot["symbol"]
-                        ot_pos = await self.binance_client.get_open_positions(ot_sym)
-                        if ot_pos is not None and not any(p["symbol"] == ot_sym and p.get("size", 0) > 0 for p in ot_pos):
-                            logger.warning(f"[Self-Healing] Detected closed position on Binance for #{ot['id']} ({ot_sym}). Auto-closing SQLite trade.")
+            if open_trades:
+                await self._monitor_symbol_trades(
+                    symbol=symbol,
+                    open_trades=open_trades,
+                    current_price=current_price,
+                    atr=atr,
+                    binance_positions=binance_positions,
+                )
+
+            # Multi-symbol active monitoring & external settlement reconciliation (BF-06)
+            all_open = await self.db.get_open_trades()
+            trades_by_other_symbol: Dict[str, List[Dict[str, Any]]] = {}
+            sym_upper = symbol.upper()
+            for ot in (all_open or []):
+                ot_sym = str(ot.get("symbol") or "").upper()
+                if ot_sym and ot_sym != sym_upper:
+                    trades_by_other_symbol.setdefault(ot_sym, []).append(ot)
+
+            for ot_sym, ot_list in trades_by_other_symbol.items():
+                ot_pos = None
+                if self.binance_client.api_key and not is_client_banned(self.binance_client):
+                    ot_pos = await self.binance_client.get_open_positions(ot_sym)
+
+                ot_price = 0.0
+                get_price_fn = getattr(self.data_fetcher, "get_symbol_price", None)
+                if callable(get_price_fn):
+                    try:
+                        raw_p = get_price_fn(ot_sym)
+                        if isinstance(raw_p, (int, float)) and not isinstance(raw_p, bool) and raw_p > 0:
+                            ot_price = float(raw_p)
+                    except Exception:
+                        ot_price = 0.0
+                if ot_price <= 0 and isinstance(ot_pos, list):
+                    for p in ot_pos:
+                        if str(p.get("symbol") or "").upper() == ot_sym and float(p.get("size") or 0.0) > 0:
+                            mp = float(p.get("mark_price") or 0.0)
+                            if mp > 0:
+                                ot_price = mp
+                                break
+
+                if self.binance_client.api_key and ot_pos is not None and not any(
+                    str(p.get("symbol") or "").upper() == ot_sym and float(p.get("size") or 0.0) > 0
+                    for p in ot_pos
+                ):
+                    async with self._symbol_lock(ot_sym):
+                        for ot in ot_list:
+                            logger.warning(
+                                f"[Self-Healing] Detected closed position on Binance for #{ot['id']} ({ot_sym}). "
+                                f"Auto-closing SQLite trade."
+                            )
+                            self.active_trade_peaks.pop(ot["id"], None)
+                            self._last_deferred_close_warn.pop(ot["id"], None)
                             await self.execution_service.settle_and_record_exit(
                                 trade=ot,
-                                exit_price=float(ot.get("entry_price") or 0.0),
+                                exit_price=ot_price if ot_price > 0 else float(ot.get("entry_price") or 0.0),
                                 exit_reason="EXTERNAL EXCHANGE SETTLEMENT (MULTI-PAIR SCAN)",
                             )
+                elif ot_price > 0:
+                    ot_atr = 0.0
+                    buf_fn = getattr(self.data_fetcher, "get_candle_buffer", None)
+                    if callable(buf_fn):
+                        try:
+                            buf = buf_fn(ot_sym)
+                            if isinstance(buf, list) and len(buf) >= 15:
+                                highs = [float(k["h"]) for k in buf]
+                                lows = [float(k["l"]) for k in buf]
+                                closes = [float(k["c"]) for k in buf]
+                                ot_atr = calculate_atr(highs, lows, closes, 14)
+                        except Exception:
+                            ot_atr = 0.0
+                    await self._monitor_symbol_trades(
+                        symbol=ot_sym,
+                        open_trades=ot_list,
+                        current_price=ot_price,
+                        atr=ot_atr,
+                        binance_positions=ot_pos,
+                    )
+        except Exception as e:
+            logger.error(f"Error checking active positions: {e}")
 
-            if not open_trades:
-                return
+    async def _monitor_symbol_trades(
+        self,
+        symbol: str,
+        open_trades: List[Dict[str, Any]],
+        current_price: float,
+        atr: float,
+        binance_positions: Optional[List[Dict[str, Any]]],
+    ) -> None:
+        """Monitors and manages BE/Trailing/SL/TP/Stagnation exits for a symbol's open trades."""
+        if not open_trades:
+            return
 
-            has_binance_pos = False
-            if binance_positions is not None:
-                has_binance_pos = any(p["symbol"] == symbol and p["size"] > 0 for p in binance_positions)
-            elif self.binance_client.is_banned() or not self.binance_client.api_key:
-                has_binance_pos = True
+        has_binance_pos = False
+        if binance_positions is not None:
+            has_binance_pos = any(p["symbol"] == symbol and p["size"] > 0 for p in binance_positions)
+        elif is_client_banned(self.binance_client) or not self.binance_client.api_key:
+            has_binance_pos = True
 
-            safe_atr = atr if atr > 0 else (current_price * 0.005)
+        safe_atr = atr if atr > 0 else (current_price * 0.005)
 
-            for trade in open_trades:
+        for trade in open_trades:
                 trade_id = trade["id"]
                 side = trade["side"].upper()
                 entry_price = float(trade["entry_price"])
@@ -613,6 +791,7 @@ class TradingBot:
                 saved_highest = float(trade.get("highest_price") or 0.0)
 
                 # Initialize in-memory peak state for trade (with restart hydration & immutable initial_sl_dist)
+                saved_init_sl_dist = float(trade.get("initial_sl_dist") or 0.0)
                 if trade_id not in self.active_trade_peaks:
                     init_peak = saved_highest if saved_highest > 0 else entry_price
                     saved_trail = float(trade.get("trailing_stop") or 0.0)
@@ -621,7 +800,9 @@ class TradingBot:
                         or (side == "SHORT" and 0 < stop_loss <= entry_price)
                     )
                     is_trail_already = saved_trail > 0
-                    if is_be_already or is_trail_already:
+                    if saved_init_sl_dist > 0:
+                        init_sl_dist = saved_init_sl_dist
+                    elif is_be_already or is_trail_already:
                         tp_dist = abs(take_profit - entry_price) if take_profit > 0 else 0.0
                         init_sl_dist = (tp_dist / 2.0) if tp_dist > 0 else (entry_price * 0.015)
                     else:
@@ -644,7 +825,7 @@ class TradingBot:
 
                 # 2. Risk & Floating Profit Calculations (anchored to immutable initial 1R distance)
                 raw_sl_dist = abs(entry_price - stop_loss) if (stop_loss > 0 and abs(entry_price - stop_loss) > 0) else (entry_price * 0.015)
-                if peak_info.get("breakeven_set") or peak_info.get("trailing_active"):
+                if saved_init_sl_dist > 0 or peak_info.get("breakeven_set") or peak_info.get("trailing_active"):
                     sl_dist = float(peak_info.get("initial_sl_dist") or raw_sl_dist)
                 else:
                     sl_dist = raw_sl_dist
@@ -665,49 +846,41 @@ class TradingBot:
                         be_price = self.binance_client.round_price(symbol, entry_price + fee_buffer) if side == "LONG" else self.binance_client.round_price(symbol, entry_price - fee_buffer)
                         is_better = (be_price > stop_loss) if side == "LONG" else (be_price < stop_loss)
                         if is_better or stop_loss == 0.0:
-                            stop_loss = be_price
-                            trade["stop_loss"] = stop_loss
-                            peak_info["breakeven_set"] = True
-                            logger.info(
-                                f"🛡️ [Breakeven] Trade #{trade_id} {side} {symbol} reached {r_mult:.2f}R! "
-                                f"Ratcheting Stop Loss to Breakeven ${stop_loss:.2f} (Zero Risk Locked)."
+                            ratchet_status = await self._sync_protective_sl_ratchet(
+                                trade_id=trade_id,
+                                symbol=symbol,
+                                side=side,
+                                qty=qty,
+                                new_sl=be_price,
+                                has_binance_pos=has_binance_pos,
+                                trade=trade,
+                                current_price=current_price,
+                                exit_reason="BREAKEVEN STOP HIT 🛡️ (Ratchet -2021 Market Exit)",
                             )
-                            await self.db.update_trade_stop_loss(trade_id, stop_loss=stop_loss, highest_price=peak_price)
-                            self._spawn_background_task(
-                                self.discord_notifier.send_trailing_stop_alert({
-                                    "symbol": symbol,
-                                    "side": side,
-                                    "stage": "BREAKEVEN",
-                                    "entry_price": entry_price,
-                                    "current_price": current_price,
-                                    "peak_price": peak_price,
-                                    "new_stop": stop_loss,
-                                    "unrealized_pnl": unrealized_pnl,
-                                    "r_mult": r_mult
-                                })
-                            )
-                            # Sync algo orders on Binance
-                            if self.binance_client.api_key and not self.binance_client.is_banned() and has_binance_pos:
-                                try:
-                                    await self.binance_client.cancel_all_algo_orders(symbol)
-                                    close_side = "SELL" if side == "LONG" else "BUY"
-                                    await self.binance_client.create_algo_order(
-                                        symbol=symbol,
-                                        side=close_side,
-                                        order_type="STOP_MARKET",
-                                        trigger_price=stop_loss,
-                                        close_position=True
-                                    )
-                                    if take_profit > 0:
-                                        await self.binance_client.create_algo_order(
-                                            symbol=symbol,
-                                            side=close_side,
-                                            order_type="TAKE_PROFIT_MARKET",
-                                            trigger_price=take_profit,
-                                            close_position=True
-                                        )
-                                except Exception as e:
-                                    logger.warning(f"Could not update Binance algo stop to breakeven: {e}")
+                            if ratchet_status == "TRIGGERED_CLOSED":
+                                continue
+                            if ratchet_status == "UPDATED":
+                                stop_loss = be_price
+                                trade["stop_loss"] = stop_loss
+                                peak_info["breakeven_set"] = True
+                                logger.info(
+                                    f"🛡️ [Breakeven] Trade #{trade_id} {side} {symbol} reached {r_mult:.2f}R! "
+                                    f"Ratcheting Stop Loss to Breakeven ${stop_loss:.2f} (Zero Risk Locked)."
+                                )
+                                await self.db.update_trade_stop_loss(trade_id, stop_loss=stop_loss, highest_price=peak_price)
+                                self._spawn_background_task(
+                                    self.discord_notifier.send_trailing_stop_alert({
+                                        "symbol": symbol,
+                                        "side": side,
+                                        "stage": "BREAKEVEN",
+                                        "entry_price": entry_price,
+                                        "current_price": current_price,
+                                        "peak_price": peak_price,
+                                        "new_stop": stop_loss,
+                                        "unrealized_pnl": unrealized_pnl,
+                                        "r_mult": r_mult
+                                    })
+                                )
 
                     # Stage 2: ATR Trailing Stop (Once peak profit >= TRAILING_STOP_R_MULT, e.g. 1.5R)
                     trail_r_threshold = getattr(self.config, "TRAILING_STOP_R_MULT", 1.5)
@@ -717,51 +890,43 @@ class TradingBot:
                         proposed_stop = self.binance_client.round_price(symbol, peak_price - trail_dist) if side == "LONG" else self.binance_client.round_price(symbol, peak_price + trail_dist)
                         improved = (proposed_stop > stop_loss) if side == "LONG" else (proposed_stop < stop_loss)
                         if improved:
-                            stop_loss = proposed_stop
-                            trade["stop_loss"] = stop_loss
-                            trade["trailing_stop"] = stop_loss
-                            peak_info["trailing_active"] = True
-                            peak_info["trailing_stop"] = stop_loss
-                            logger.info(
-                                f"🎯 [Trailing Stop] Trade #{trade_id} {side} {symbol} (Peak: ${peak_price:.2f}, +${peak_gain_dist*qty:.2f})! "
-                                f"Ratcheted Trailing Stop to ${stop_loss:.2f}."
+                            ratchet_status = await self._sync_protective_sl_ratchet(
+                                trade_id=trade_id,
+                                symbol=symbol,
+                                side=side,
+                                qty=qty,
+                                new_sl=proposed_stop,
+                                has_binance_pos=has_binance_pos,
+                                trade=trade,
+                                current_price=current_price,
+                                exit_reason="TRAILING STOP HIT 🎯 (Ratchet -2021 Market Exit)",
                             )
-                            await self.db.update_trade_stop_loss(trade_id, stop_loss=stop_loss, trailing_stop=stop_loss, highest_price=peak_price)
-                            self._spawn_background_task(
-                                self.discord_notifier.send_trailing_stop_alert({
-                                    "symbol": symbol,
-                                    "side": side,
-                                    "stage": "TRAILING_STOP",
-                                    "entry_price": entry_price,
-                                    "current_price": current_price,
-                                    "peak_price": peak_price,
-                                    "new_stop": stop_loss,
-                                    "unrealized_pnl": unrealized_pnl,
-                                    "r_mult": peak_r_mult
-                                })
-                            )
-                            # Sync algo orders on Binance
-                            if self.binance_client.api_key and not self.binance_client.is_banned() and has_binance_pos:
-                                try:
-                                    await self.binance_client.cancel_all_algo_orders(symbol)
-                                    close_side = "SELL" if side == "LONG" else "BUY"
-                                    await self.binance_client.create_algo_order(
-                                        symbol=symbol,
-                                        side=close_side,
-                                        order_type="STOP_MARKET",
-                                        trigger_price=stop_loss,
-                                        close_position=True
-                                    )
-                                    if take_profit > 0:
-                                        await self.binance_client.create_algo_order(
-                                            symbol=symbol,
-                                            side=close_side,
-                                            order_type="TAKE_PROFIT_MARKET",
-                                            trigger_price=take_profit,
-                                            close_position=True
-                                        )
-                                except Exception as e:
-                                    logger.warning(f"Could not update Binance algo stop to trailing stop: {e}")
+                            if ratchet_status == "TRIGGERED_CLOSED":
+                                continue
+                            if ratchet_status == "UPDATED":
+                                stop_loss = proposed_stop
+                                trade["stop_loss"] = stop_loss
+                                trade["trailing_stop"] = stop_loss
+                                peak_info["trailing_active"] = True
+                                peak_info["trailing_stop"] = stop_loss
+                                logger.info(
+                                    f"🎯 [Trailing Stop] Trade #{trade_id} {side} {symbol} (Peak: ${peak_price:.2f}, +${peak_gain_dist*qty:.2f})! "
+                                    f"Ratcheted Trailing Stop to ${stop_loss:.2f}."
+                                )
+                                await self.db.update_trade_stop_loss(trade_id, stop_loss=stop_loss, trailing_stop=stop_loss, highest_price=peak_price)
+                                self._spawn_background_task(
+                                    self.discord_notifier.send_trailing_stop_alert({
+                                        "symbol": symbol,
+                                        "side": side,
+                                        "stage": "TRAILING_STOP",
+                                        "entry_price": entry_price,
+                                        "current_price": current_price,
+                                        "peak_price": peak_price,
+                                        "new_stop": stop_loss,
+                                        "unrealized_pnl": unrealized_pnl,
+                                        "r_mult": peak_r_mult
+                                    })
+                                )
 
                 closed = False
                 exit_price = current_price
@@ -819,7 +984,6 @@ class TradingBot:
                     min_profit_r = getattr(self.config, "STAGNATION_MIN_PROFIT_R", 0.75)
                     adverse_h = getattr(self.config, "ADVERSE_STAGNATION_HOURS", 4.0)
                     adverse_loss_r = getattr(self.config, "ADVERSE_STAGNATION_MAX_LOSS_R", -0.40)
-                    fee_buffer = max(entry_price * 0.0008, safe_atr * 0.08)
 
                     # Soft Stagnation Exit (TR-033.2): Held >= max_holding_h and in substantial floating profit (>= min_profit_r)
                     if elapsed_hours >= max_holding_h and r_mult >= min_profit_r:
@@ -873,57 +1037,65 @@ class TradingBot:
                         exit_reason = "EXCHANGE ALGO ORDER SETTLED"
 
                 if closed:
-                    # TR-032.4: Atomic Exchange-First Software Trade Settlement
-                    if self.binance_client.api_key and execute_exchange_close:
-                        if self.binance_client.is_banned():
-                            now_ts = time.time()
-                            last_warn = self._last_deferred_close_warn.get(trade_id, 0.0)
-                            if now_ts - last_warn >= 60.0:
-                                self._last_deferred_close_warn[trade_id] = now_ts
-                                logger.warning(
-                                    f"Deferring software exit ({exit_reason}) for Trade #{trade_id} ({symbol}): "
-                                    f"Binance REST rate-limit ban active. Exchange Algo SL/TP remains active."
-                                )
+                    async with self._symbol_lock(symbol):
+                        settled_set = getattr(self.execution_service, "_settled_trade_ids", None)
+                        if isinstance(settled_set, set) and trade_id in settled_set:
+                            logger.debug(f"Trade #{trade_id} ({symbol}) already settled concurrently; skipping duplicate exit.")
+                            self.active_trade_peaks.pop(trade_id, None)
+                            self._last_deferred_close_warn.pop(trade_id, None)
                             continue
 
-                        try:
-                            await self.binance_client.close_position_market(symbol, side, qty)
-                        except Exception as e:
-                            err_str = str(e).lower()
-                            if "-2022" in err_str or "reduceonly" in err_str:
-                                logger.info(
-                                    f"Position for Trade #{trade_id} ({symbol}) already closed on exchange (-2022 ReduceOnly rejected). "
-                                    f"Proceeding with order cleanup and local exit recording."
-                                )
-                            else:
-                                logger.warning(
-                                    f"Could not execute market close for Trade #{trade_id} ({symbol}): {e}. "
-                                    f"Keeping trade OPEN in SQLite with protective Algo SL/TP intact for retry."
-                                )
+                        # TR-032.4: Atomic Exchange-First Software Trade Settlement
+                        if self.binance_client.api_key and execute_exchange_close:
+                            if is_client_banned(self.binance_client):
+                                now_ts = time.time()
+                                last_warn = self._last_deferred_close_warn.get(trade_id, 0.0)
+                                if now_ts - last_warn >= 60.0:
+                                    self._last_deferred_close_warn[trade_id] = now_ts
+                                    logger.warning(
+                                        f"Deferring software exit ({exit_reason}) for Trade #{trade_id} ({symbol}): "
+                                        f"Binance REST rate-limit ban active. Exchange Algo SL/TP remains active."
+                                    )
                                 continue
 
-                    # Clean up in-memory peak state & deferred warning tracker
-                    self.active_trade_peaks.pop(trade_id, None)
-                    self._last_deferred_close_warn.pop(trade_id, None)
+                            try:
+                                await self.binance_client.close_position_market(symbol, side, qty)
+                            except Exception as e:
+                                err_str = str(e).lower()
+                                if "-2022" in err_str or "reduceonly" in err_str:
+                                    logger.info(
+                                        f"Position for Trade #{trade_id} ({symbol}) already closed on exchange (-2022 ReduceOnly rejected). "
+                                        f"Proceeding with order cleanup and local exit recording."
+                                    )
+                                else:
+                                    logger.warning(
+                                        f"Could not execute market close for Trade #{trade_id} ({symbol}): {e}. "
+                                        f"Keeping trade OPEN in SQLite with protective Algo SL/TP intact for retry."
+                                    )
+                                    continue
 
-                    holding_time_min = 15.0
-                    entry_time_val = trade.get("entry_time") or trade.get("created_at")
-                    parsed_t = _parse_iso_timestamp(entry_time_val)
-                    if parsed_t:
-                        holding_time_min = max(0.5, (datetime.now(timezone.utc) - parsed_t).total_seconds() / 60.0)
+                        # Clean up in-memory peak state & deferred warning tracker
+                        self.active_trade_peaks.pop(trade_id, None)
+                        self._last_deferred_close_warn.pop(trade_id, None)
 
-                    settled = await self.execution_service.settle_and_record_exit(
-                        trade=trade,
-                        exit_price=exit_price,
-                        exit_reason=exit_reason,
-                        holding_time_minutes=holding_time_min,
-                    )
-                    logger.info(
-                        f"Settled trade #{trade_id} {symbol} {side}: "
-                        f"PnL=${settled['realized_pnl']:.2f} ({exit_reason}) | Held: {holding_time_min:.1f}m"
-                    )
-        except Exception as e:
-            logger.error(f"Error checking active positions: {e}")
+                        holding_time_min = 15.0
+                        entry_time_val = trade.get("entry_time") or trade.get("created_at")
+                        parsed_t = _parse_iso_timestamp(entry_time_val)
+                        if parsed_t:
+                            holding_time_min = max(0.5, (datetime.now(timezone.utc) - parsed_t).total_seconds() / 60.0)
+
+                        settled = await self.execution_service.settle_and_record_exit(
+                            trade=trade,
+                            exit_price=exit_price,
+                            exit_reason=exit_reason,
+                            holding_time_minutes=holding_time_min,
+                        )
+                        if settled.get("already_settled"):
+                            continue
+                        logger.info(
+                            f"Settled trade #{trade_id} {symbol} {side}: "
+                            f"PnL=${settled['realized_pnl']:.2f} ({exit_reason}) | Held: {holding_time_min:.1f}m"
+                        )
 
     async def _on_kline_update(self, data: Dict[str, Any]):
         """Handler for incoming market kline updates from DataFetcher."""
@@ -1005,7 +1177,11 @@ class TradingBot:
                         )
                     return
 
-            # 3. New Candle Close Gate & Cooldown Check
+            # 3. Stale-symbol guard + New Candle Close Gate & Cooldown Check
+            event_symbol = str(data.get("symbol", "")).upper()
+            if event_symbol and event_symbol != str(self.config.SYMBOL).upper():
+                return
+
             candle_open_time = data.get("candle_open_time")
             is_closed = data.get("is_closed")
 
@@ -1013,7 +1189,11 @@ class TradingBot:
                 # If is_closed is provided and False, candle is still forming; skip evaluation
                 if is_closed is False:
                     return
-                if candle_open_time is not None and self.last_evaluated_candle_time == candle_open_time:
+                sym_last_candle = self._last_evaluated_candle_by_symbol.get(event_symbol) if event_symbol else None
+                if candle_open_time is not None and (
+                    self.last_evaluated_candle_time == candle_open_time
+                    or sym_last_candle == candle_open_time
+                ):
                     # Current candle has already been analyzed; wait for next confirmed candle.
                     return
             else:
@@ -1024,11 +1204,21 @@ class TradingBot:
                 logger.warning(f"[AI Council] Skipping council evaluation for {data['symbol']}: Exchange rate-limit circuit breaker active.")
                 return
 
+            if data.get("indicator_warmup_ready") is False:
+                min_warmup = getattr(self.data_fetcher, "MIN_INDICATOR_WARMUP_CANDLES", 30)
+                logger.info(
+                    f"⏳ [Warmup Gate] Deferring AI Council for {data['symbol']}: "
+                    f"{int(data.get('candle_count') or 0)}/{min_warmup} genuine candles buffered."
+                )
+                return
+
             logger.info(
                 f"[AI Council] Confirmed candle update ({self.config.TIMEFRAME} "
                 f"candle_open_time={candle_open_time}). Convening AI Agent Council for {data['symbol']} @ ${data['price']:.2f}..."
             )
             self.last_evaluated_candle_time = candle_open_time
+            if event_symbol and candle_open_time is not None:
+                self._last_evaluated_candle_by_symbol[event_symbol] = candle_open_time
             self.last_evaluation_time = now
 
             # 4. Trigger AI Trading Council Evaluation with full SymbolSpec, Session & Directional SMC context
@@ -1053,7 +1243,7 @@ class TradingBot:
                 fvg_detected=data.get("fvg_detected", False),
                 order_block_detected=data.get("order_block_detected", False),
                 symbol_spec=sym_spec,
-                is_asia=session_info.get("is_asia"),
+                is_asia=session_info.get("is_asia_defense", session_info.get("is_asia")),
                 bullish_fvg=data.get("bullish_fvg"),
                 bearish_fvg=data.get("bearish_fvg"),
                 bullish_ob=data.get("bullish_ob"),
@@ -1100,39 +1290,51 @@ class TradingBot:
         # Dynamic Capital-Aware Auto-Pair Selection (TR-015)
         if getattr(self.config, "AUTO_PAIR_SELECTION", True):
             try:
-                # Only attempt auto-switching if NO positions are currently active
-                open_trades = await self.db.get_open_trades()
-                binance_positions = []
-                if not self.binance_client.is_banned():
-                    pos_res = await self.binance_client.get_open_positions()
-                    if pos_res:
-                        binance_positions = [p for p in pos_res if p.get("size", 0) > 0]
+                if self.evaluating_trade:
+                    logger.debug("[Auto-Pair Selector] Skipping switch while AI Council evaluation is active.")
+                else:
+                    # Only attempt auto-switching if NO positions are currently active
+                    open_trades = await self.db.get_open_trades()
+                    binance_positions = []
+                    can_verify_positions = True
+                    if self.binance_client.api_key:
+                        if is_client_banned(self.binance_client):
+                            can_verify_positions = False
+                        else:
+                            pos_res = await self.binance_client.get_open_positions()
+                            if pos_res is None:
+                                can_verify_positions = False
+                            else:
+                                binance_positions = [p for p in pos_res if p.get("size", 0) > 0]
+                    elif not is_client_banned(self.binance_client):
+                        pos_res = await self.binance_client.get_open_positions()
+                        if pos_res:
+                            binance_positions = [p for p in pos_res if p.get("size", 0) > 0]
 
-                if len(open_trades) == 0 and len(binance_positions) == 0:
-                    best_setup = report.get("best_setup")
-                    if (
-                        report.get("actionable_setup_found", False)
-                        and best_setup
-                        and best_setup.get("capital_eligible", False)
-                        and abs(best_setup.get("confluence_score", 0)) >= 40
-                    ):
-                        target_symbol = best_setup.get("symbol", "").upper()
-                        if target_symbol and target_symbol != self.config.SYMBOL:
-                            old_symbol = self.config.SYMBOL
-                            logger.info(
-                                f"🎯 [Auto-Pair Selector] Switching active trading focus: {old_symbol} -> {target_symbol} "
-                                f"(Score: {best_setup.get('confluence_score')}, Bias: {best_setup.get('bias')}, "
-                                f"Equity: ${current_equity:.2f} | 0 Groq Token Impact)"
-                            )
-                            self.config.SYMBOL = target_symbol
-                            await self.data_fetcher.switch_symbol(target_symbol)
-                            if not self.binance_client.is_banned():
-                                try:
-                                    if hasattr(self.binance_client, "set_margin_type"):
-                                        await self.binance_client.set_margin_type(target_symbol, "ISOLATED")
-                                    await self.binance_client.set_leverage(target_symbol, self.config.LEVERAGE)
-                                except Exception as lev_err:
-                                    logger.warning(f"Could not set margin type/leverage for new symbol {target_symbol}: {lev_err}")
+                    if can_verify_positions and len(open_trades) == 0 and len(binance_positions) == 0:
+                        best_setup = report.get("best_setup")
+                        if (
+                            report.get("actionable_setup_found", False)
+                            and best_setup
+                            and best_setup.get("capital_eligible", False)
+                            and abs(best_setup.get("confluence_score", 0)) >= 40
+                        ):
+                            target_symbol = best_setup.get("symbol", "").upper()
+                            if target_symbol and target_symbol != self.config.SYMBOL and not self.evaluating_trade:
+                                old_symbol = self.config.SYMBOL
+                                logger.info(
+                                    f"🎯 [Auto-Pair Selector] Switching active trading focus: {old_symbol} -> {target_symbol} "
+                                    f"(Score: {best_setup.get('confluence_score')}, Bias: {best_setup.get('bias')}, "
+                                    f"Equity: ${current_equity:.2f} | 0 Groq Token Impact)"
+                                )
+                                await self._switch_active_symbol(target_symbol)
+                                if not is_client_banned(self.binance_client):
+                                    try:
+                                        if hasattr(self.binance_client, "set_margin_type"):
+                                            await self.binance_client.set_margin_type(target_symbol, "ISOLATED")
+                                        await self.binance_client.set_leverage(target_symbol, self.config.LEVERAGE)
+                                    except Exception as lev_err:
+                                        logger.warning(f"Could not set margin type/leverage for new symbol {target_symbol}: {lev_err}")
             except Exception as auto_err:
                 logger.warning(f"Error during auto-pair evaluation: {auto_err}")
 

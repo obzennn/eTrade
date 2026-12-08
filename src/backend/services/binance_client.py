@@ -1,7 +1,7 @@
 import aiohttp
 import asyncio
 from dataclasses import dataclass
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import ROUND_HALF_UP
 import hashlib
 import hmac
 import time
@@ -9,17 +9,14 @@ import urllib.parse
 import logging
 from typing import Dict, Any, List, Optional, Tuple
 
+from src.backend.utils.precision import (
+    fallback_price_decimals,
+    quantize_qty_to_step,
+    quantize_to_tick,
+    step_to_precision,
+)
+
 logger = logging.getLogger("BinanceClient")
-
-
-def _step_to_precision(step: float) -> int:
-    """Computes exact decimal places for a tickSize or stepSize float."""
-    if step <= 0 or step >= 1.0:
-        return 0
-    s = f"{Decimal(str(step)):f}".rstrip("0")
-    if "." in s:
-        return len(s.split(".")[1])
-    return 0
 
 
 @dataclass
@@ -37,32 +34,12 @@ class SymbolSpec:
     def __post_init__(self):
         self.symbol = self.symbol.upper()
         if self.price_precision < 0:
-            self.price_precision = _step_to_precision(self.tick_size)
+            self.price_precision = step_to_precision(self.tick_size)
         if self.qty_precision < 0:
-            self.qty_precision = _step_to_precision(self.step_size)
+            self.qty_precision = step_to_precision(self.step_size)
 
     def get(self, key: str, default: Any = None) -> Any:
         return getattr(self, key, default)
-
-    def __getitem__(self, key: str) -> Any:
-        if hasattr(self, key):
-            return getattr(self, key)
-        raise KeyError(key)
-
-    def __contains__(self, key: str) -> bool:
-        return hasattr(self, key)
-
-    def to_dict(self) -> Dict[str, Any]:
-        return {
-            "symbol": self.symbol,
-            "tick_size": self.tick_size,
-            "price_precision": self.price_precision,
-            "step_size": self.step_size,
-            "min_qty": self.min_qty,
-            "qty_precision": self.qty_precision,
-            "min_notional": self.min_notional,
-            "onboard_date": self.onboard_date,
-        }
 
 
 
@@ -123,24 +100,12 @@ class BinanceFuturesClient:
 
     async def _pace_outbound_request(self) -> None:
         """Enforces loop-safe minimum inter-request interval (TR-032.1) to prevent outbound rate bursts."""
-        try:
-            cur_loop = asyncio.get_running_loop()
-        except RuntimeError:
-            cur_loop = None
+        cur_loop = asyncio.get_running_loop()
+        if self._pacer_lock is None or self._pacer_loop is not cur_loop:
+            self._pacer_lock = asyncio.Lock()
+            self._pacer_loop = cur_loop
 
-        if cur_loop is not None:
-            if self._pacer_lock is None or self._pacer_loop is not cur_loop:
-                self._pacer_lock = asyncio.Lock()
-                self._pacer_loop = cur_loop
-
-        if self._pacer_lock is not None:
-            async with self._pacer_lock:
-                if self._min_request_interval > 0 and self._last_request_time > 0:
-                    elapsed = time.monotonic() - self._last_request_time
-                    if 0 <= elapsed < self._min_request_interval:
-                        await asyncio.sleep(self._min_request_interval - elapsed)
-                self._last_request_time = time.monotonic()
-        else:
+        async with self._pacer_lock:
             if self._min_request_interval > 0 and self._last_request_time > 0:
                 elapsed = time.monotonic() - self._last_request_time
                 if 0 <= elapsed < self._min_request_interval:
@@ -240,7 +205,7 @@ class BinanceFuturesClient:
         if "BTC" in s and current_equity < 300.0:
             return (
                 False,
-                f"Equity (${current_equity:.2f}) is below $300 minimum threshold. Locked to preserve 1% risk rule on 0.001 BTC lot size.",
+                f"Equity (${current_equity:.2f}) is below $300 minimum threshold. Locked to preserve 1.5% risk rule on 0.001 BTC lot size.",
                 effective_min_notional
             )
 
@@ -275,10 +240,7 @@ class BinanceFuturesClient:
         spec = self.symbol_specs.get(s)
         if spec is not None and spec.tick_size > 0:
             try:
-                d_price = Decimal(str(p))
-                d_tick = Decimal(str(spec.tick_size))
-                quantized = (d_price / d_tick).quantize(Decimal("1"), rounding=ROUND_HALF_UP) * d_tick
-                return round(float(quantized), spec.price_precision)
+                return quantize_to_tick(p, spec.tick_size, rounding=ROUND_HALF_UP)
             except Exception:
                 return round(p, spec.price_precision)
 
@@ -288,17 +250,7 @@ class BinanceFuturesClient:
             return round(p, 7 if p < 0.001 else 6)
         if any(coin in s for coin in ["XRP", "DOGE", "ADA", "TRX", "GALA", "MATIC"]):
             return round(p, 4)
-        if p < 0.001:
-            return round(p, 7)
-        if p < 0.01:
-            return round(p, 6)
-        if p < 0.1:
-            return round(p, 5)
-        if p < 1.0:
-            return round(p, 4)
-        if p < 10.0:
-            return round(p, 3)
-        return round(p, 2)
+        return round(p, fallback_price_decimals(p, min_decimals=2))
 
     def round_quantity(self, symbol: str, qty: float) -> float:
         """
@@ -311,14 +263,13 @@ class BinanceFuturesClient:
         spec = self.symbol_specs.get(s)
         if spec is not None and spec.step_size > 0:
             try:
-                eff_q = max(q, spec.min_qty)
-                d_qty = Decimal(str(eff_q))
-                d_step = Decimal(str(spec.step_size))
-                quantized = (d_qty / d_step).quantize(Decimal("1"), rounding=ROUND_HALF_UP) * d_step
-                val = round(float(quantized), spec.qty_precision)
-                if val < spec.min_qty:
-                    val = spec.min_qty
-                return float(int(round(val))) if spec.qty_precision == 0 else round(val, spec.qty_precision)
+                return quantize_qty_to_step(
+                    q,
+                    spec.step_size,
+                    rounding=ROUND_HALF_UP,
+                    min_qty=spec.min_qty,
+                    qty_precision=spec.qty_precision,
+                )
             except Exception:
                 return float(int(round(max(q, spec.min_qty)))) if spec.qty_precision == 0 else round(max(q, spec.min_qty), spec.qty_precision)
 
@@ -366,12 +317,61 @@ class BinanceFuturesClient:
                         self.time_synced = True
                         logger.info(f"Synchronized with Binance server time. Clock offset: {self.time_offset}ms")
                         return self.time_offset
+                    if resp.status in (418, 429):
+                        try:
+                            err_data = await resp.json()
+                        except Exception:
+                            err_data = {"msg": await resp.text()}
+                        await self._handle_rate_limit_if_needed(resp.status, resp.headers, err_data, "/fapi/v1/time")
             except Exception as e:
+                if self.is_banned():
+                    break
                 if attempt < max_retries - 1:
                     await asyncio.sleep(0.5)
                     continue
                 logger.warning(f"Failed to synchronize Binance server time: {e} (auto-recovery via -1021 remains active)")
         return self.time_offset
+
+    async def _handle_rate_limit_if_needed(self, status: int, headers: Any, data: Any, endpoint: str) -> None:
+        """Detects HTTP 418/429 or code -1003, activates circuit breaker, emits event, and raises."""
+        if status not in (418, 429) and not (isinstance(data, dict) and data.get("code") == -1003):
+            return
+        msg = str(data.get("msg", "")) if isinstance(data, dict) else str(data)
+        import re
+        match = re.search(r"banned until (\d+)", msg)
+        if match:
+            self.banned_until = float(match.group(1)) / 1000.0
+        elif status == 429:
+            retry_after = headers.get("Retry-After") if headers else None
+            cooldown = 60.0
+            if retry_after is not None:
+                try:
+                    parsed_ra = float(str(retry_after).strip())
+                    if parsed_ra > 0:
+                        cooldown = parsed_ra
+                except (TypeError, ValueError):
+                    cooldown = 60.0
+            self.banned_until = time.time() + cooldown
+        else:
+            self.banned_until = time.time() + 300.0
+        ban_utc = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(self.banned_until))
+        duration_mins = max(0.1, round((self.banned_until - time.time()) / 60, 1))
+        logger.critical(
+            f"Binance IP Rate-Limit Ban activated! Outbound REST calls paused until {ban_utc}."
+        )
+        if self.event_bus:
+            try:
+                await self.event_bus.emit("api_rate_limit", {
+                    "provider": "Binance Futures API",
+                    "status_code": status,
+                    "endpoint": endpoint,
+                    "cooldown": f"{duration_mins}m (until {ban_utc})",
+                    "reason": f"IP Rate Limit exceeded: {msg}",
+                    "fallback": "WebSocket streaming & local in-memory tick safeguards active"
+                })
+            except Exception as bus_err:
+                logger.warning(f"Could not dispatch Binance api_rate_limit event: {bus_err}")
+        raise Exception(f"Binance API Error ({status}): IP paused until {ban_utc}. Use WebSocket.")
 
     def _generate_signature(self, params: Dict[str, Any]) -> str:
         query_string = urllib.parse.urlencode(params)
@@ -398,28 +398,8 @@ class BinanceFuturesClient:
             )
             if endpoint == "/fapi/v1/klines":
                 return []
-            if endpoint == "/fapi/v2/account":
-                fallback_num = 0.0 if self.api_key else 1000.0
-                eq_str = str(self.last_known_equity or self.last_known_balance or fallback_num)
-                avail_str = str(self.last_known_balance or fallback_num)
-                wallet_str = str(self.last_known_wallet or eq_str)
-                return {
-                    "totalWalletBalance": wallet_str,
-                    "totalMarginBalance": eq_str,
-                    "availableBalance": avail_str,
-                    "totalUnrealizedProfit": "0.0",
-                    "positions": []
-                }
-            if endpoint == "/fapi/v2/balance":
-                fallback_num = 0.0 if self.api_key else 1000.0
-                val_str = str(self.last_known_balance or fallback_num)
-                return [{"asset": "USDT", "balance": val_str, "availableBalance": val_str}]
-            if endpoint == "/fapi/v2/positionRisk":
-                return []
             if endpoint == "/fapi/v1/depth":
                 return {"bids": [], "asks": []}
-            if endpoint == "/fapi/v1/exchangeInfo":
-                return {"symbols": []}
             if endpoint == "/fapi/v1/premiumIndex":
                 return []
             raise Exception(f"Binance REST rate-limit ban active until {ban_utc_str}. Please use WebSocket for market updates.")
@@ -447,43 +427,18 @@ class BinanceFuturesClient:
                     raw_text = await resp.text()
                     data = {"msg": raw_text}
 
-                if resp.status != 200:
+                status_code = resp.status
+                if status_code != 200:
                     # Detect rate limit IP ban (HTTP 418 / 429 / code -1003)
-                    if resp.status in (418, 429) or (isinstance(data, dict) and data.get("code") == -1003):
-                        msg = str(data.get("msg", "")) if isinstance(data, dict) else str(data)
-                        import re
-                        match = re.search(r"banned until (\d+)", msg)
-                        if match:
-                            self.banned_until = float(match.group(1)) / 1000.0
-                        elif resp.status == 429:
-                            retry_after = resp.headers.get("Retry-After")
-                            cooldown = float(retry_after) if (retry_after and retry_after.isdigit()) else 60.0
-                            self.banned_until = time.time() + cooldown
-                        else:
-                            self.banned_until = time.time() + 300.0
-                        ban_utc = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(self.banned_until))
-                        duration_mins = max(0.1, round((self.banned_until - time.time()) / 60, 1))
-                        logger.critical(
-                            f"Binance IP Rate-Limit Ban activated! Outbound REST calls paused until {ban_utc}."
-                        )
-                        if self.event_bus:
-                            try:
-                                await self.event_bus.emit("api_rate_limit", {
-                                    "provider": "Binance Futures API",
-                                    "status_code": resp.status,
-                                    "endpoint": endpoint,
-                                    "cooldown": f"{duration_mins}m (until {ban_utc})",
-                                    "reason": f"IP Rate Limit exceeded: {msg}",
-                                    "fallback": "WebSocket streaming & local in-memory tick safeguards active"
-                                })
-                            except Exception as bus_err:
-                                logger.warning(f"Could not dispatch Binance api_rate_limit event: {bus_err}")
-                        raise Exception(f"Binance API Error ({resp.status}): IP paused until {ban_utc}. Use WebSocket.")
+                    await self._handle_rate_limit_if_needed(status_code, resp.headers, data, endpoint)
 
                     # If error -1021 (timestamp outside recvWindow), resync time and retry once
                     if isinstance(data, dict) and data.get("code") == -1021:
                         logger.warning("Timestamp outside recvWindow (-1021). Re-synchronizing server time and retrying...")
                         await self.sync_server_time()
+                        if self.is_banned():
+                            ban_utc_str = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(self.banned_until))
+                            raise Exception(f"Binance REST rate-limit ban active until {ban_utc_str}. Please use WebSocket.")
                         if signed:
                             params["timestamp"] = int(time.time() * 1000) + self.time_offset
                             params.pop("signature", None)
@@ -497,7 +452,9 @@ class BinanceFuturesClient:
                                 retry_data = {"msg": retry_text}
                             if retry_resp.status == 200:
                                 return retry_data
+                            status_code = retry_resp.status
                             data = retry_data
+                            await self._handle_rate_limit_if_needed(status_code, retry_resp.headers, data, endpoint)
                     
                     # If error -4046 on marginType ("No need to change margin type"), log as debug to avoid false-alarm alert
                     is_benign_margin_error = (
@@ -508,8 +465,8 @@ class BinanceFuturesClient:
                     if is_benign_margin_error:
                         logger.debug(f"Binance marginType is already configured (-4046): {data.get('msg')}")
                     else:
-                        logger.error(f"Binance API error {resp.status} on {endpoint}: {data}")
-                    raise Exception(f"Binance API Error ({resp.status}): {data.get('msg', data)}")
+                        logger.error(f"Binance API error {status_code} on {endpoint}: {data}")
+                    raise Exception(f"Binance API Error ({status_code}): {data.get('msg', data)}")
                 return data
         except (aiohttp.ClientError, asyncio.TimeoutError) as e:
             logger.error(f"Network error calling Binance {endpoint}: {e}")
@@ -533,56 +490,71 @@ class BinanceFuturesClient:
             return self.last_known_equity
         try:
             acc = await self._request("GET", "/fapi/v2/account", signed=True)
-            eq = acc.get("totalMarginBalance")
-            if eq is not None:
-                val = float(eq)
-                if val > 0:
-                    self.last_known_equity = val
+            if isinstance(acc, dict):
+                eq = acc.get("totalMarginBalance")
+                if eq is not None:
+                    val = float(eq)
+                    if val >= 0.0:
+                        self.last_known_equity = val
                     return val
-                return self.last_known_equity
-            # Fallback to wallet balance + unrealized
-            wallet = float(acc.get("totalWalletBalance", 0.0))
-            upnl = float(acc.get("totalUnrealizedProfit", 0.0))
-            val = wallet + upnl
-            if val > 0:
-                self.last_known_equity = val
-                return val
+                # Fallback to wallet balance + unrealized when explicit fields exist
+                if acc.get("totalWalletBalance") is not None:
+                    wallet = float(acc.get("totalWalletBalance"))
+                    upnl = float(acc.get("totalUnrealizedProfit") or 0.0)
+                    val = wallet + upnl
+                    if val >= 0.0:
+                        self.last_known_equity = val
+                    return val
             return self.last_known_equity
         except Exception as e:
             logger.warning(f"Error fetching account equity: {e}")
             return self.last_known_equity
 
-    async def get_account_balance(self) -> float:
+    async def get_account_balance(self, raise_on_error: bool = False) -> float:
         """Returns available USDT balance (free margin) for opening new positions."""
-        return await self.get_available_balance()
+        return await self.get_available_balance(raise_on_error=raise_on_error)
 
-    async def get_available_balance(self) -> float:
+    async def get_available_balance(self, raise_on_error: bool = False) -> float:
         """Returns available USDT balance (free margin) for opening new positions."""
         if not self.api_key:
             return self.last_known_balance if self.last_known_balance > 0 else 1000.0
         if self.is_banned():
+            if raise_on_error:
+                raise RuntimeError("Binance REST client is currently rate-limit banned")
             return self.last_known_balance
         try:
             acc = await self._request("GET", "/fapi/v2/account", signed=True)
-            avail = acc.get("availableBalance")
-            if avail is not None:
-                val = float(avail)
-                if val > 0:
-                    self.last_known_balance = val
+            if isinstance(acc, dict):
+                avail = acc.get("availableBalance")
+                if avail is not None:
+                    val = float(avail)
+                    if val >= 0.0:
+                        self.last_known_balance = val
+                        if val == 0.0:
+                            self._account_summary_cache = None
                     return val
-                return self.last_known_balance
             # Fallback to /fapi/v2/balance
             data = await self._request("GET", "/fapi/v2/balance", signed=True)
-            for asset in data:
-                if asset.get("asset") == "USDT":
-                    val = float(asset.get("availableBalance") or asset.get("balance", 0.0))
-                    if val > 0:
-                        self.last_known_balance = val
-                        return val
-                    return self.last_known_balance
+            if isinstance(data, list):
+                for asset in data:
+                    if isinstance(asset, dict) and asset.get("asset") == "USDT":
+                        raw_avail = asset.get("availableBalance")
+                        if raw_avail is None:
+                            raw_avail = asset.get("balance")
+                        if raw_avail is not None:
+                            val = float(raw_avail)
+                            if val >= 0.0:
+                                self.last_known_balance = val
+                                if val == 0.0:
+                                    self._account_summary_cache = None
+                            return val
+            if raise_on_error:
+                raise RuntimeError("Available USDT balance missing from Binance response")
             return self.last_known_balance
         except Exception as e:
             logger.warning(f"Error fetching available balance: {e}")
+            if raise_on_error:
+                raise
             return self.last_known_balance
 
     async def get_wallet_balance(self) -> float:
@@ -593,13 +565,13 @@ class BinanceFuturesClient:
             return self.last_known_wallet
         try:
             acc = await self._request("GET", "/fapi/v2/account", signed=True)
-            wallet = acc.get("totalWalletBalance")
-            if wallet is not None:
-                val = float(wallet)
-                if val > 0:
-                    self.last_known_wallet = val
+            if isinstance(acc, dict):
+                wallet = acc.get("totalWalletBalance")
+                if wallet is not None:
+                    val = float(wallet)
+                    if val >= 0.0:
+                        self.last_known_wallet = val
                     return val
-                return self.last_known_wallet
             return self.last_known_wallet
         except Exception as e:
             logger.warning(f"Error fetching wallet balance: {e}")
@@ -638,26 +610,47 @@ class BinanceFuturesClient:
 
         try:
             acc = await self._request("GET", "/fapi/v2/account", signed=True)
-            equity = float(acc.get("totalMarginBalance", 0.0))
-            avail = float(acc.get("availableBalance", 0.0))
-            wallet = float(acc.get("totalWalletBalance", 0.0))
-            upnl = float(acc.get("totalUnrealizedProfit", 0.0))
+            if not isinstance(acc, dict):
+                raise ValueError(f"Unexpected account summary payload: {type(acc)}")
 
-            if equity > 0:
-                self.last_known_equity = equity
-            if avail > 0:
-                self.last_known_balance = avail
-            if wallet > 0:
-                self.last_known_wallet = wallet
+            raw_eq = acc.get("totalMarginBalance")
+            raw_avail = acc.get("availableBalance")
+            raw_wallet = acc.get("totalWalletBalance")
+            upnl = float(acc.get("totalUnrealizedProfit") or 0.0)
+
+            if raw_eq is not None:
+                eq_val = float(raw_eq)
+                if eq_val >= 0.0:
+                    self.last_known_equity = eq_val
+                out_eq = eq_val
+            else:
+                out_eq = self.last_known_equity
+
+            if raw_avail is not None:
+                avail_val = float(raw_avail)
+                if avail_val >= 0.0:
+                    self.last_known_balance = avail_val
+                out_avail = avail_val
+            else:
+                out_avail = self.last_known_balance
+
+            if raw_wallet is not None:
+                wallet_val = float(raw_wallet)
+                if wallet_val >= 0.0:
+                    self.last_known_wallet = wallet_val
+                out_wallet = wallet_val
+            else:
+                out_wallet = self.last_known_wallet
 
             summary = {
-                "total_equity": equity if equity > 0 else self.last_known_equity,
-                "available_balance": avail if avail > 0 else self.last_known_balance,
-                "wallet_balance": wallet if wallet > 0 else self.last_known_wallet,
+                "total_equity": out_eq,
+                "available_balance": out_avail,
+                "wallet_balance": out_wallet,
                 "unrealized_pnl": upnl
             }
-            self._account_summary_cache = dict(summary)
-            self._account_summary_cache_time = time.time()
+            if raw_eq is not None or raw_avail is not None or raw_wallet is not None:
+                self._account_summary_cache = dict(summary)
+                self._account_summary_cache_time = time.time()
             return summary
         except Exception as e:
             logger.warning(f"Error fetching account summary: {e}")
@@ -806,19 +799,64 @@ class BinanceFuturesClient:
         self.invalidate_positions_cache()
         return res
 
-    async def get_open_algo_orders(self, symbol: Optional[str] = None) -> List[Dict[str, Any]]:
+    async def get_order(self, symbol: str, order_id: int) -> Dict[str, Any]:
+        """Queries a single standard Futures order status/fill state by orderId."""
+        if not self.api_key:
+            return {}
+        return await self._request(
+            "GET",
+            "/fapi/v1/order",
+            {"symbol": symbol.upper(), "orderId": int(order_id)},
+            signed=True,
+        )
+
+    async def cancel_order(self, symbol: str, order_id: int) -> Dict[str, Any]:
+        """Cancels a single resting Futures order by orderId and invalidates position/summary caches."""
+        if not self.api_key:
+            return {"status": "CANCELED", "orderId": int(order_id)}
+        res = await self._request(
+            "DELETE",
+            "/fapi/v1/order",
+            {"symbol": symbol.upper(), "orderId": int(order_id)},
+            signed=True,
+        )
+        self.invalidate_positions_cache()
+        return res
+
+    async def get_open_algo_orders(self, symbol: Optional[str] = None, raise_on_error: bool = False) -> List[Dict[str, Any]]:
         """Returns all open algo conditional orders on Binance Futures."""
-        if not self.api_key or self.is_banned():
+        if not self.api_key:
+            return []
+        if self.is_banned():
+            if raise_on_error:
+                raise RuntimeError("Binance REST client is currently rate-limit banned")
             return []
         try:
             params = {"symbol": symbol} if symbol else {}
             return await self._request("GET", "/fapi/v1/openAlgoOrders", params, signed=True)
         except Exception as e:
             logger.warning(f"Error fetching open algo orders: {e}")
+            if raise_on_error:
+                raise
             return []
+
+    async def cancel_algo_order(self, symbol: str, algo_id: int) -> Dict[str, Any]:
+        """Cancels a single conditional algo order by algoId without touching sibling orders."""
+        if not self.api_key:
+            return {"code": 200, "msg": "success"}
+        res = await self._request(
+            "DELETE",
+            "/fapi/v1/algoOrder",
+            {"symbol": symbol.upper(), "algoId": int(algo_id)},
+            signed=True,
+        )
+        self.invalidate_positions_cache()
+        return res
 
     async def cancel_all_open_orders(self, symbol: str) -> Dict[str, Any]:
         """Cancels all standard open orders for a symbol."""
+        if not self.api_key:
+            return {"code": 200, "msg": "success"}
         res = await self._request("DELETE", "/fapi/v1/allOpenOrders", {"symbol": symbol}, signed=True)
         self.invalidate_positions_cache()
         return res
@@ -948,8 +986,8 @@ class BinanceFuturesClient:
                     elif f_type == "MIN_NOTIONAL":
                         min_notional = float(f.get("notional") or f.get("minNotional") or min_notional)
 
-                price_prec = _step_to_precision(tick_size)
-                qty_prec = _step_to_precision(step_size)
+                price_prec = step_to_precision(tick_size)
+                qty_prec = step_to_precision(step_size)
 
                 parsed_specs[sym] = SymbolSpec(
                     symbol=sym,
@@ -1032,11 +1070,12 @@ class BinanceFuturesClient:
         self,
         symbol: str,
         limit: int = 50,
-        start_time: Optional[int] = None
+        start_time: Optional[int] = None,
+        end_time: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
         """
         Fetches user's executed trades for a symbol, including exact fill price, commission, and realized PnL.
-        Accepts optional start_time in milliseconds to restrict results to recent fills.
+        Accepts optional start_time / end_time in milliseconds to restrict results to recent fills.
         """
         if not self.api_key or self.is_banned():
             return []
@@ -1044,6 +1083,8 @@ class BinanceFuturesClient:
             params: Dict[str, Any] = {"symbol": symbol.upper(), "limit": limit}
             if start_time is not None:
                 params["startTime"] = int(start_time)
+            if end_time is not None:
+                params["endTime"] = int(end_time)
             res = await self._request("GET", "/fapi/v1/userTrades", params, signed=True)
             if isinstance(res, list):
                 return res

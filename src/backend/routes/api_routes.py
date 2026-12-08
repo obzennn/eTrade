@@ -25,8 +25,7 @@ from src.backend.models.schemas import (
     PanicResponse,
     BacktestRequest,
     BacktestResponse,
-    TradeAuditResponse,
-    StandardErrorResponse
+    TradeAuditResponse
 )
 from src.backend.config.settings import APP_NAME
 from src.backend.core.bot import TradingBot
@@ -68,10 +67,14 @@ async def get_agent_council_status(bot: TradingBot = Depends(get_bot)):
 async def evaluate_agent_council(req: TradeEvaluationRequest, bot: TradingBot = Depends(get_bot)):
     """Triggers manual or test evaluation through the 5-agent council."""
     risk_metrics = await bot.risk_service.update_equity_metrics()
-    positions = await bot.binance_client.get_open_positions(req.symbol) or []
+    binance_positions = await bot.binance_client.get_open_positions() or []
+    sqlite_open = await bot.db.get_open_trades()
+    open_positions_count = max(len(binance_positions), len(sqlite_open))
 
     funding_rate = await bot.binance_client.get_funding_rate(req.symbol) if hasattr(bot.binance_client, "get_funding_rate") else 0.0001
     eval_atr = req.atr if (req.atr and req.atr > 0) else max(req.price * 0.005, req.price * 0.01)
+    session_info = bot.market_screener.get_session_info() if hasattr(bot, "market_screener") else {}
+    sym_spec = bot.binance_client.get_symbol_spec(req.symbol) if hasattr(bot.binance_client, "get_symbol_spec") else None
     deliberation = await bot.council_coordinator.evaluate_market_setup(
         symbol=req.symbol,
         price=req.price,
@@ -87,7 +90,9 @@ async def evaluate_agent_council(req: TradeEvaluationRequest, bot: TradingBot = 
         order_book_imbalance=0.0,
         total_equity=risk_metrics["total_equity"],
         daily_drawdown_pct=risk_metrics["daily_drawdown_pct"],
-        open_positions_count=len(positions)
+        open_positions_count=open_positions_count,
+        symbol_spec=sym_spec,
+        is_asia=session_info.get("is_asia_defense", session_info.get("is_asia")),
     )
 
     return TradeEvaluationResponse(
@@ -203,7 +208,10 @@ async def trigger_emergency_panic(symbol: Optional[str] = None, bot: TradingBot 
 @router.post("/bot/reset-killswitch", response_model=ResetKillswitchResponse)
 async def reset_killswitch(bot: TradingBot = Depends(get_bot)) -> Dict[str, Any]:
     """Manually resets the killswitch and aligns peak_equity to current balance."""
-    bot.risk_service.reset_killswitch()
+    if hasattr(bot.risk_service, "reset_killswitch_async"):
+        await bot.risk_service.reset_killswitch_async()
+    else:
+        bot.risk_service.reset_killswitch()
     return {
         "status": "success",
         "message": "Killswitch reset successfully.",

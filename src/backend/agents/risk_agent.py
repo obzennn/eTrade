@@ -1,7 +1,8 @@
+from decimal import ROUND_CEILING, ROUND_FLOOR
 import logging
-import math
 from typing import Dict, Any, Optional
 from src.backend.agents.llm_client import LLMClient
+from src.backend.utils.precision import quantize_qty_to_step, step_to_precision
 
 logger = logging.getLogger("RiskVetoAgent")
 
@@ -11,7 +12,7 @@ class RiskVetoAgent:
 
     def __init__(
         self,
-        client: LLMClient,
+        client: Optional[LLMClient] = None,
         risk_per_trade_pct: float = 0.015,
         max_daily_drawdown_pct: float = 0.04,
         min_rr_ratio: float = 2.0,
@@ -60,11 +61,11 @@ class RiskVetoAgent:
         open_positions_count: int,
         macro_regime: str,
         leverage: Optional[int] = None,
-        retrospective_context: str = "",
+        retrospective_context: str = "",  # Kept for coordinator API compatibility; deterministic risk ignores narrative memory
         consecutive_losses: int = 0,
         time_since_last_loss: Optional[float] = None,
         is_asia: Optional[bool] = None,
-        quant_reasoning: str = "",
+        quant_reasoning: str = "",  # Kept for coordinator API compatibility; deterministic risk validates numbers only
         setup_confluence: Optional[Dict[str, Any]] = None,
         symbol_spec: Optional[Any] = None,
         max_sl_pct: Optional[float] = None
@@ -72,7 +73,7 @@ class RiskVetoAgent:
         """
         Validates trade against drawdown limit, minimum RR, and capital allocation.
         Calculates volatility-adjusted position size and caps by maximum allowable margin.
-        Computes dynamic adaptive leverage (2x-10x) based on Stop Loss distance to prevent liquidation.
+        Computes dynamic adaptive leverage (2x-5x per BR-022) based on Stop Loss distance to prevent liquidation.
         """
         # Hard Rule 0: Consecutive Loss Circuit Breaker
         # If the bot experienced >= 2 consecutive losses within 2 hours, pause trading to prevent death by chop!
@@ -257,42 +258,53 @@ class RiskVetoAgent:
         spec_min_qty = None
         spec_min_notional = 0.0
         spec_qty_prec = 4
+        raw_prec = None
         if symbol_spec is not None:
             if isinstance(symbol_spec, dict):
                 spec_step = symbol_spec.get("step_size")
                 spec_min_qty = symbol_spec.get("min_qty")
                 spec_min_notional = float(symbol_spec.get("min_notional") or 0.0)
-                if symbol_spec.get("quantity_precision") is not None:
-                    spec_qty_prec = int(symbol_spec["quantity_precision"])
+                raw_prec = symbol_spec.get("qty_precision")
+                if raw_prec is None:
+                    raw_prec = symbol_spec.get("quantity_precision")
             else:
                 spec_step = getattr(symbol_spec, "step_size", None)
                 spec_min_qty = getattr(symbol_spec, "min_qty", None)
                 spec_min_notional = float(getattr(symbol_spec, "min_notional", 0.0) or 0.0)
-                if getattr(symbol_spec, "quantity_precision", None) is not None:
-                    spec_qty_prec = int(getattr(symbol_spec, "quantity_precision"))
+                raw_prec = getattr(symbol_spec, "qty_precision", None)
+                if raw_prec is None:
+                    raw_prec = getattr(symbol_spec, "quantity_precision", None)
+            if raw_prec is not None:
+                spec_qty_prec = int(raw_prec)
 
         if spec_step and float(spec_step) > 0:
             step_val = float(spec_step)
-            if step_val >= 1.0:
-                spec_qty_prec = 0
-            else:
-                spec_qty_prec = max(0, -int(math.floor(math.log10(step_val))))
+            spec_qty_prec = step_to_precision(step_val)
             min_qty_floor = float(spec_min_qty) if (spec_min_qty and float(spec_min_qty) > 0) else step_val
             if spec_min_notional > 0 and entry_price > 0:
-                notional_steps = math.ceil(((spec_min_notional * 1.10) / entry_price) / step_val)
-                min_notional_qty = round(notional_steps * step_val, spec_qty_prec) if spec_qty_prec > 0 else float(int(notional_steps * step_val))
+                min_notional_qty = quantize_qty_to_step(
+                    (spec_min_notional * 1.10) / entry_price,
+                    step_val,
+                    rounding=ROUND_CEILING,
+                    qty_precision=spec_qty_prec,
+                )
                 min_contract_step = max(min_qty_floor, min_notional_qty)
             else:
                 min_contract_step = min_qty_floor
         else:
-            if "BTC" in symbol:
+            sym_up = (symbol or "").upper()
+            if "BTC" in sym_up:
                 min_contract_step = 0.001
-            elif "SOL" in symbol:
+            elif "SOL" in sym_up or "XRP" in sym_up:
                 min_contract_step = 0.1
-            elif any(coin in symbol for coin in ["DOGE", "XRP", "ADA", "TRX", "GALA", "PEPE"]):
+            elif any(coin in sym_up for coin in ["DOGE", "ADA", "TRX", "GALA", "PEPE"]):
                 min_contract_step = 1.0
             else:
                 min_contract_step = 0.01
+
+        effective_step = float(spec_step) if (spec_step and float(spec_step) > 0) else min_contract_step
+        derived_prec = step_to_precision(effective_step)
+        eff_prec = spec_qty_prec if (spec_step and raw_prec is not None) else derived_prec
 
         max_promo_risk_pct = 0.030 if total_equity <= 25.0 else 0.025
         if recommended_qty < min_contract_step:
@@ -314,11 +326,14 @@ class RiskVetoAgent:
                     "recommended_qty": 0.0,
                     "recommended_leverage": active_leverage
                 }
-        elif spec_step and float(spec_step) > 0:
-            step_val = float(spec_step)
-            steps = math.floor(round(recommended_qty / step_val, 6))
-            quantized_qty = round(steps * step_val, spec_qty_prec) if spec_qty_prec > 0 else float(int(steps * step_val))
-            recommended_qty = max(min_contract_step, quantized_qty)
+        else:
+            recommended_qty = quantize_qty_to_step(
+                recommended_qty,
+                effective_step,
+                rounding=ROUND_FLOOR,
+                min_qty=min_contract_step,
+                qty_precision=eff_prec,
+            )
 
         # 100% Deterministic CRO Gatekeeper (0 LLM calls — hard math + BR-020/022/023/024 already verified above)
         return {

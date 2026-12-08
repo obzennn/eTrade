@@ -1,7 +1,7 @@
 import logging
-import math
 from typing import Dict, Any, Optional
 from src.backend.agents.llm_client import LLMClient
+from src.backend.utils.precision import quantize_to_tick
 
 logger = logging.getLogger("ExecutionSniperAgent")
 
@@ -33,15 +33,16 @@ class ExecutionSniperAgent:
         aligned_obi = order_book_imbalance if action_up == "LONG" else -order_book_imbalance
         inside_price = best_bid if action_up == "LONG" else best_ask
 
-        if tick_size and float(tick_size) > 0 and inside_price > 0:
-            dec = max(0, -int(math.floor(math.log10(float(tick_size)))))
-            suggested_price = round(inside_price, dec)
+        has_valid_tick = bool(tick_size and float(tick_size) > 0)
+        if has_valid_tick and inside_price > 0:
+            suggested_price = quantize_to_tick(inside_price, tick_size)
         else:
             suggested_price = inside_price
 
         if spread_bps <= 2.0 and aligned_obi > 0.50:
             order_type = "MARKET"
-            suggested_price = best_ask if action_up == "LONG" else best_bid
+            market_ref = best_ask if action_up == "LONG" else best_bid
+            suggested_price = quantize_to_tick(market_ref, tick_size) if (has_valid_tick and market_ref > 0) else market_ref
             max_slippage = 0.08
             reason = f"Tight spread ({spread_bps:.2f} bps) with strong aligned OBI ({order_book_imbalance:+.2f}); taking liquidity via MARKET."
         elif spread_bps > 5.0:

@@ -1,7 +1,6 @@
 import asyncio
 import json
 import logging
-import math
 import os
 import time
 from typing import Dict, Any, List, Optional
@@ -16,6 +15,7 @@ from src.backend.utils.indicators import (
     detect_fvg_directional,
     detect_order_block_directional,
 )
+from src.backend.utils.precision import round_dynamic_value
 
 logger = logging.getLogger("DataFetcher")
 
@@ -27,13 +27,14 @@ class DataFetcher:
     Supports Stage 1 (!ticker@arr all-market radar) + Stage 2 (Top-K @kline_15m and @bookTicker) multiplexing.
     """
 
+    MIN_INDICATOR_WARMUP_CANDLES = 30
+
     def __init__(
         self,
         binance_client: BinanceFuturesClient,
         event_bus: EventBus,
         symbol: str = "BTCUSDT",
         interval: str = "15m",
-        poll_interval: float = 3.0,
         watchlist: Optional[List[str]] = None,
         watchlist_mode: Optional[str] = None
     ):
@@ -41,7 +42,6 @@ class DataFetcher:
         self.event_bus = event_bus
         self.symbol = symbol.upper()
         self.interval = interval
-        self.poll_interval = poll_interval
         self.watchlist_mode = (watchlist_mode or os.getenv("WATCHLIST_MODE", "ALL")).upper()
         self.watchlist = [s.upper() for s in (watchlist or [self.symbol])]
         if self.symbol not in self.watchlist:
@@ -63,6 +63,8 @@ class DataFetcher:
         self.last_funding_time: float = 0.0
         self._latest_price_override: float = 0.0
         self._last_watchlist_reconnect: float = 0.0
+        self._subscribed_watchlist: List[str] = []
+        self._watchlist_dirty: bool = False
 
     def get_candle_buffer(self, symbol: str) -> List[Dict[str, Any]]:
         """Returns in-memory rolling candle buffer for requested symbol (TR-034.1)."""
@@ -134,6 +136,9 @@ class DataFetcher:
                 self._session = None
 
             if self._running:
+                self._subscribed_watchlist = list(self.watchlist)
+                self._watchlist_dirty = False
+                self._last_watchlist_reconnect = time.time()
                 self._task = asyncio.create_task(self._stream_loop())
                 logger.info(f"🔄 [DataFetcher] Resubscribed to combined WebSocket stream with {new_symbol}.")
 
@@ -162,25 +167,39 @@ class DataFetcher:
             if s_up and s_up not in cleaned:
                 cleaned.append(s_up)
                 self.candle_buffers.setdefault(s_up, [])
-        if set(cleaned) == set(self.watchlist) and len(cleaned) == len(self.watchlist):
+        watchlist_changed = (set(cleaned) != set(self.watchlist)) or (len(cleaned) != len(self.watchlist))
+        if watchlist_changed:
+            self.watchlist = cleaned
+            if self._running:
+                self._watchlist_dirty = True
+
+        needs_resubscribe = self._watchlist_dirty or (
+            bool(self._subscribed_watchlist) and set(self.watchlist) != set(self._subscribed_watchlist)
+        )
+        if not needs_resubscribe:
             return
-        self.watchlist = cleaned
 
         # Restart multiplexed WS stream cleanly when Top-K symbols change (throttled to avoid reconnect churn)
-        now = time.time()
-        if self._running and (now - self._last_watchlist_reconnect >= 60.0):
-            self._last_watchlist_reconnect = now
-            if self._task and not self._task.done():
-                self._task.cancel()
-                try:
-                    await self._task
-                except asyncio.CancelledError:
-                    pass
-            if self._session and not self._session.closed:
-                await self._session.close()
-                self._session = None
-            self._task = asyncio.create_task(self._stream_loop())
-            logger.info(f"[DataFetcher] Multiplexed WS resubscribed to Top-{len(self.watchlist)} symbols.")
+        if self._running:
+            now = time.time()
+            if (now - self._last_watchlist_reconnect) >= 60.0:
+                self._last_watchlist_reconnect = now
+                self._watchlist_dirty = False
+                self._subscribed_watchlist = list(self.watchlist)
+                if self._task and not self._task.done():
+                    self._task.cancel()
+                    try:
+                        await self._task
+                    except asyncio.CancelledError:
+                        pass
+                if self._session and not self._session.closed:
+                    await self._session.close()
+                    self._session = None
+                self._task = asyncio.create_task(self._stream_loop())
+                logger.info(f"[DataFetcher] Multiplexed WS resubscribed to Top-{len(self.watchlist)} symbols.")
+            else:
+                self._watchlist_dirty = True
+                logger.debug("[DataFetcher] Watchlist updated; deferring WS resubscribe until 60s throttle elapses.")
 
     def get_symbol_price(self, symbol: str) -> float:
         """Returns latest known price for any symbol from candle_buffers or !ticker@arr market_tickers."""
@@ -197,43 +216,6 @@ class DataFetcher:
             return float(ticker.get("price") or 0.0)
         return 0.0
 
-    def _round_dynamic(self, symbol: str, val: float, reference_price: Optional[float] = None, extra_decimals: int = 0) -> float:
-        """Rounds indicator or price values dynamically using SymbolSpec tick_size or price magnitude (up to 8 decimals)."""
-        v = float(val or 0.0)
-        if v == 0.0:
-            return 0.0
-        spec = None
-        if hasattr(self.client, "get_symbol_spec"):
-            try:
-                sp = self.client.get_symbol_spec(symbol)
-                if hasattr(sp, "price_precision") and isinstance(sp.price_precision, int):
-                    spec = sp
-            except Exception:
-                spec = None
-        elif hasattr(self.client, "symbol_specs") and isinstance(getattr(self.client, "symbol_specs", None), dict):
-            sp = self.client.symbol_specs.get((symbol or "").upper())
-            if hasattr(sp, "price_precision") and isinstance(sp.price_precision, int):
-                spec = sp
-
-        if spec is not None:
-            prec = min(8, max(2, spec.price_precision + extra_decimals))
-            return round(v, prec)
-
-        ref_p = float(reference_price) if (reference_price is not None and reference_price > 0) else abs(v)
-        if ref_p < 0.001:
-            base_dec = 8
-        elif ref_p < 0.01:
-            base_dec = 7
-        elif ref_p < 0.1:
-            base_dec = 6
-        elif ref_p < 1.0:
-            base_dec = 5
-        elif ref_p < 10.0:
-            base_dec = 4
-        else:
-            base_dec = 2
-        return round(v, min(8, base_dec + extra_decimals))
-
     async def _stream_loop(self):
         """Continuous resilient WebSocket connection loop with exponential reconnect backoff."""
         # 1. Attempt initial klines seed from REST (if available and not banned)
@@ -242,6 +224,8 @@ class DataFetcher:
         backoff = 2.0
         while self._running:
             stream_url = self._get_ws_url()
+            self._subscribed_watchlist = list(self.watchlist)
+            self._watchlist_dirty = False
             try:
                 if self._session is None or self._session.closed:
                     self._session = aiohttp.ClientSession()
@@ -403,10 +387,6 @@ class DataFetcher:
                     if len(self.klines_buffer) > 250:
                         self.klines_buffer.pop(0)
 
-                # Ensure minimum buffer length before feature calculation
-                if len(self.klines_buffer) < 20:
-                    self._expand_buffer_synthetic(candle_entry)
-
                 now = time.time()
                 # Throttled funding rate fetch (only if client is not banned - TR-034.3)
                 if (now - self.last_funding_time >= 300.0) and hasattr(self.client, "get_funding_rate"):
@@ -461,30 +441,13 @@ class DataFetcher:
             except Exception as e:
                 logger.warning(f"Could not seed klines via REST for {sym} ({e}). Will stream via WebSocket.")
 
-    def _expand_buffer_synthetic(self, base_candle: Dict[str, Any]):
-        """Synthesizes baseline candles around current price if starting with empty buffer."""
-        c = base_candle["c"]
-        v = base_candle["v"] or 100.0
-        t = base_candle["t"]
-        step = 15 * 60 * 1000
-        while len(self.klines_buffer) < 30:
-            idx = len(self.klines_buffer)
-            mock_t = t - (30 - idx) * step
-            self.klines_buffer.insert(0, {
-                "t": mock_t,
-                "o": c * 0.999,
-                "h": c * 1.002,
-                "l": c * 0.998,
-                "c": c,
-                "v": v,
-                "T": mock_t + step - 1,
-                "x": True
-            })
-
     def _calculate_features_from_buffer(self, current_candle: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Calculates quantitative features, microstructure bookTicker data, and directional SMC flags from rolling buffer."""
-        if not self.klines_buffer or len(self.klines_buffer) < 10:
+        if not self.klines_buffer:
             return None
+
+        candle_count = len(self.klines_buffer)
+        indicator_warmup_ready = candle_count >= self.MIN_INDICATOR_WARMUP_CANDLES
 
         closes = [float(k["c"]) for k in self.klines_buffer]
         highs = [float(k["h"]) for k in self.klines_buffer]
@@ -492,9 +455,9 @@ class DataFetcher:
         volumes = [float(k["v"]) for k in self.klines_buffer]
 
         current_price = float(current_candle["c"])
-        ema_200 = self._calculate_ema(closes, 200)
-        rsi = self._calculate_rsi(closes, 14)
-        atr = self._calculate_atr(highs, lows, closes, 14)
+        ema_200 = calculate_ema(closes, 200)
+        rsi = calculate_rsi(closes, 14)
+        atr = calculate_atr(highs, lows, closes, 14)
 
         vol_sma = sum(volumes[-20:]) / min(len(volumes), 20)
         cur_volume = float(current_candle["v"])
@@ -507,8 +470,8 @@ class DataFetcher:
         if ticker_info and "change_24h_pct" in ticker_info and len(closes) < candles_24h:
             price_24h_change_pct = float(ticker_info["change_24h_pct"])
 
-        fvg_info = self._detect_fvg_directional(highs, lows)
-        ob_info = self._detect_order_block_directional(closes, highs, lows, volumes)
+        fvg_info = detect_fvg_directional(highs, lows)
+        ob_info = detect_order_block_directional(closes, highs, lows, volumes)
 
         book = self.book_tickers.get(self.symbol)
         if book and book.get("best_bid", 0.0) > 0 and book.get("best_ask", 0.0) > 0:
@@ -530,17 +493,19 @@ class DataFetcher:
             "candle_open_time": current_candle["t"],
             "candle_close_time": current_candle["T"],
             "is_closed": bool(current_candle.get("x", False)),
-            "ema_200": self._round_dynamic(self.symbol, ema_200, reference_price=current_price),
+            "candle_count": candle_count,
+            "indicator_warmup_ready": indicator_warmup_ready,
+            "ema_200": round_dynamic_value(self.client, self.symbol, ema_200, reference_price=current_price),
             "rsi": round(rsi, 2),
-            "atr": self._round_dynamic(self.symbol, atr, reference_price=current_price, extra_decimals=1),
+            "atr": round_dynamic_value(self.client, self.symbol, atr, reference_price=current_price, extra_decimals=1),
             "volume": cur_volume,
             "vol_sma": round(vol_sma, 2),
             "price_24h_change_pct": round(price_24h_change_pct, 2),
             "funding_rate": self.last_funding_rate,
-            "best_bid": self._round_dynamic(self.symbol, best_bid, reference_price=current_price),
-            "best_ask": self._round_dynamic(self.symbol, best_ask, reference_price=current_price),
+            "best_bid": round_dynamic_value(self.client, self.symbol, best_bid, reference_price=current_price),
+            "best_ask": round_dynamic_value(self.client, self.symbol, best_ask, reference_price=current_price),
             "order_book_imbalance": order_book_imbalance,
-            "spread": self._round_dynamic(self.symbol, spread_val, reference_price=current_price, extra_decimals=2),
+            "spread": round_dynamic_value(self.client, self.symbol, spread_val, reference_price=current_price, extra_decimals=2),
             "spread_bps": spread_bps,
             "fvg_detected": fvg_info["fvg_detected"],
             "bullish_fvg": fvg_info["bullish_fvg"],
@@ -549,44 +514,3 @@ class DataFetcher:
             "bullish_ob": ob_info["bullish_ob"],
             "bearish_ob": ob_info["bearish_ob"],
         }
-
-    async def get_latest_features(self) -> Optional[Dict[str, Any]]:
-        """Synchronous or on-demand feature retrieval from current buffer."""
-        if not self.klines_buffer:
-            await self._seed_klines()
-        if not self.klines_buffer:
-            return None
-        return self._calculate_features_from_buffer(self.klines_buffer[-1])
-
-    def _calculate_ema(self, values: List[float], period: int) -> float:
-        return calculate_ema(values, period)
-
-    def _calculate_rsi(self, values: List[float], period: int = 14) -> float:
-        return calculate_rsi(values, period)
-
-    def _calculate_atr(self, highs: List[float], lows: List[float], closes: List[float], period: int = 14) -> float:
-        return calculate_atr(highs, lows, closes, period, fallback_default=100.0)
-
-    def _detect_fvg_directional(self, highs: List[float], lows: List[float]) -> Dict[str, bool]:
-        return detect_fvg_directional(highs, lows)
-
-    def _detect_fvg(self, highs: List[float], lows: List[float]) -> bool:
-        return detect_fvg_directional(highs, lows)["fvg_detected"]
-
-    def _detect_order_block_directional(
-        self,
-        closes: List[float],
-        highs: List[float],
-        lows: List[float],
-        volumes: List[float]
-    ) -> Dict[str, bool]:
-        return detect_order_block_directional(closes, highs, lows, volumes)
-
-    def _detect_order_block(
-        self,
-        closes: List[float],
-        highs: List[float],
-        lows: List[float],
-        volumes: List[float]
-    ) -> bool:
-        return detect_order_block_directional(closes, highs, lows, volumes)["order_block_detected"]

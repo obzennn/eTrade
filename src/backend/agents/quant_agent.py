@@ -1,7 +1,7 @@
 import logging
-import math
 from typing import Dict, Any, Optional
 from src.backend.agents.llm_client import LLMClient
+from src.backend.utils.precision import decimals_from_tick, quantize_to_tick
 
 logger = logging.getLogger("QuantStrategyAgent")
 
@@ -243,43 +243,40 @@ class QuantStrategyAgent:
 
                 anchor_price = entry if entry > 0 else price
                 min_sl_dist = max(safe_atr * atr_mult, anchor_price * 0.015)  # Minimum 1.5% distance floor anchored to entry (BR-022, TR-028)
-                if tick_size and float(tick_size) > 0:
-                    dec = max(0, -int(math.floor(math.log10(float(tick_size)))))
-                    tick = float(tick_size)
-                else:
-                    dec = 7 if anchor_price < 0.001 else (6 if anchor_price < 0.01 else (5 if anchor_price < 0.1 else (4 if anchor_price < 1.0 else (3 if anchor_price < 10.0 else 2))))
-                    tick = 10 ** -dec
+                dec, tick = decimals_from_tick(tick_size, anchor_price)
 
                 # Deterministic Mathematical Bracket Clamping (BR-003, BR-022, TR-028 & ADR-019)
                 min_rr = 2.0
                 if action == "LONG":
                     if sl >= entry or (entry - sl) < min_sl_dist:
-                        sl = round(entry - min_sl_dist, dec)
+                        sl = quantize_to_tick(entry - min_sl_dist, tick)
                     # Guaranteed floor verification after rounding (TR-028)
                     _iters = 0
                     while entry > 0 and (entry - sl) / entry < 0.015 and _iters < 25:
-                        sl = round(sl - tick, dec)
+                        sl = quantize_to_tick(sl - tick, tick)
                         _iters += 1
                     if max_sl_pct and max_sl_pct > 0 and entry > 0 and ((entry - sl) / entry) > max_sl_pct:
-                        sl = round(entry * (1.0 - max_sl_pct), dec)
+                        sl = quantize_to_tick(entry * (1.0 - max_sl_pct), tick)
                     sl_dist = round(entry - sl, dec)
-                    min_required_tp = round(entry + (min_rr * sl_dist), dec)
+                    min_required_tp = quantize_to_tick(entry + (min_rr * sl_dist), tick)
+                    tp = quantize_to_tick(tp, tick)
                     # If LLM generated TP is below 2.0 RR, snap/clamp to at least min_required_tp
                     if tp < min_required_tp:
                         tp = min_required_tp
                     rr = (tp - entry) / sl_dist if sl_dist > 0 else 2.0
                 else:  # SHORT
                     if sl <= entry or (sl - entry) < min_sl_dist:
-                        sl = round(entry + min_sl_dist, dec)
+                        sl = quantize_to_tick(entry + min_sl_dist, tick)
                     # Guaranteed floor verification after rounding (TR-028)
                     _iters = 0
                     while entry > 0 and (sl - entry) / entry < 0.015 and _iters < 25:
-                        sl = round(sl + tick, dec)
+                        sl = quantize_to_tick(sl + tick, tick)
                         _iters += 1
                     if max_sl_pct and max_sl_pct > 0 and entry > 0 and ((sl - entry) / entry) > max_sl_pct:
-                        sl = round(entry * (1.0 + max_sl_pct), dec)
+                        sl = quantize_to_tick(entry * (1.0 + max_sl_pct), tick)
                     sl_dist = round(sl - entry, dec)
-                    min_required_tp = round(entry - (min_rr * sl_dist), dec)
+                    min_required_tp = quantize_to_tick(entry - (min_rr * sl_dist), tick)
+                    tp = quantize_to_tick(tp, tick)
                     # If LLM generated TP is above 2.0 RR (closer than 2x), snap/clamp to at least min_required_tp
                     if tp > min_required_tp:
                         tp = min_required_tp
@@ -288,8 +285,8 @@ class QuantStrategyAgent:
                 return {
                     "action": action,
                     "entry_price": entry,
-                    "stop_loss": round(sl, dec),
-                    "take_profit": round(tp, dec),
+                    "stop_loss": quantize_to_tick(sl, tick),
+                    "take_profit": quantize_to_tick(tp, tick),
                     "rr_ratio": round(rr, 2),
                     "confidence": conf,
                     "reasoning": str(res.get("reasoning") or "SMC & Indicator confluence")
@@ -299,12 +296,7 @@ class QuantStrategyAgent:
         logger.info("Using algorithmic rule-based fallback for Quant Strategy.")
         safe_atr = max(atr, price * 0.005)
         safe_sl_dist = max(safe_atr * atr_mult, price * 0.015)  # Minimum 1.5% distance floor (BR-022)
-        if tick_size and float(tick_size) > 0:
-            dec = max(0, -int(math.floor(math.log10(float(tick_size)))))
-            tick = float(tick_size)
-        else:
-            dec = 7 if price < 0.001 else (6 if price < 0.01 else (5 if price < 0.1 else (4 if price < 1.0 else (3 if price < 10.0 else 2))))
-            tick = 10 ** -dec
+        dec, tick = decimals_from_tick(tick_size, price)
 
         is_bull_smc = (bullish_fvg if bullish_fvg is not None else fvg_detected) and (bullish_ob if bullish_ob is not None else order_block_detected)
         is_bear_smc = (bearish_fvg if bearish_fvg is not None else fvg_detected) and (bearish_ob if bearish_ob is not None else order_block_detected)
@@ -312,29 +304,29 @@ class QuantStrategyAgent:
         if ((price > ema_200 and 42.0 <= rsi <= 65.0 and rvol > 1.2 and price <= ema_200 * 1.06 and macro_regime != "BEARISH") or 
             (is_bull_smc and macro_regime == "BULLISH" and rsi < 68.0)):
             action = "LONG"
-            sl = round(price - safe_sl_dist, dec)
+            sl = quantize_to_tick(price - safe_sl_dist, tick)
             _iters = 0
             while price > 0 and (price - sl) / price < 0.015 and _iters < 25:
-                sl = round(sl - tick, dec)
+                sl = quantize_to_tick(sl - tick, tick)
                 _iters += 1
             if max_sl_pct and max_sl_pct > 0 and price > 0 and ((price - sl) / price) > max_sl_pct:
-                sl = round(price * (1.0 - max_sl_pct), dec)
+                sl = quantize_to_tick(price * (1.0 - max_sl_pct), tick)
             actual_sl_dist = round(price - sl, dec)
-            tp = round(price + (2.0 * actual_sl_dist), dec)
+            tp = quantize_to_tick(price + (2.0 * actual_sl_dist), tick)
             rr = 2.0
             reason = "Bullish SMC confluence: FVG & Order Block retest in bullish regime." if is_bull_smc else "Price above EMA200 with healthy momentum pullback and volume expansion."
         elif ((price < ema_200 and 35.0 <= rsi <= 58.0 and rvol > 1.2 and price >= ema_200 * 0.94 and macro_regime != "BULLISH") or 
               (is_bear_smc and macro_regime == "BEARISH" and rsi > 32.0)):
             action = "SHORT"
-            sl = round(price + safe_sl_dist, dec)
+            sl = quantize_to_tick(price + safe_sl_dist, tick)
             _iters = 0
             while price > 0 and (sl - price) / price < 0.015 and _iters < 25:
-                sl = round(sl + tick, dec)
+                sl = quantize_to_tick(sl + tick, tick)
                 _iters += 1
             if max_sl_pct and max_sl_pct > 0 and price > 0 and ((sl - price) / price) > max_sl_pct:
-                sl = round(price * (1.0 + max_sl_pct), dec)
+                sl = quantize_to_tick(price * (1.0 + max_sl_pct), tick)
             actual_sl_dist = round(sl - price, dec)
-            tp = round(price - (2.0 * actual_sl_dist), dec)
+            tp = quantize_to_tick(price - (2.0 * actual_sl_dist), tick)
             rr = 2.0
             reason = "Bearish SMC confluence: FVG & Order Block retest in bearish regime." if is_bear_smc else "Price below EMA200 with healthy momentum pullback and volume expansion."
         else:

@@ -15,12 +15,17 @@ import uvicorn
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from src.backend.config.settings import Config, APP_NAME, APP_VERSION
 from src.backend.utils.logger import setup_logger
 from src.backend.core.bot import TradingBot
 from src.backend.routes.api_routes import router as api_router, set_bot_instance
-from src.backend.middleware.error_handler import StandardErrorMiddleware, validation_exception_handler
+from src.backend.middleware.error_handler import (
+    StandardErrorMiddleware,
+    http_exception_handler,
+    validation_exception_handler,
+)
 
 # Setup Logger
 logger = setup_logger(f"{APP_NAME}Server")
@@ -111,6 +116,7 @@ app.add_middleware(
 
 # Exception handler and error middleware
 app.add_middleware(StandardErrorMiddleware)
+app.add_exception_handler(StarletteHTTPException, http_exception_handler)
 app.add_exception_handler(RequestValidationError, validation_exception_handler)
 
 # Include API Router
