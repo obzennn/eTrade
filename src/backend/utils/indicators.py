@@ -48,7 +48,7 @@ def calculate_atr(
     lows: List[float],
     closes: List[float],
     period: int = 14,
-    fallback_default: float = 10.0,
+    fallback_default: float = 0.0,
 ) -> float:
     """Computes Average True Range over recent candles."""
     if len(closes) < 2:
