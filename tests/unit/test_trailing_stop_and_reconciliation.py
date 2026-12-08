@@ -39,6 +39,7 @@ async def test_trading_bot_breakeven_ratchet():
     cfg.STAGNATION_EXIT_ENABLED = False
     cfg.BREAKEVEN_R_MULT = 1.0
     cfg.BINANCE_API_KEY = ""
+    cfg.TESTNET_API_KEY = ""
 
     bot = TradingBot(config=cfg)
     bot.running = True

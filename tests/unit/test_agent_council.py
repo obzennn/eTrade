@@ -1,3 +1,4 @@
+import math
 import pytest
 from unittest.mock import AsyncMock, MagicMock
 
@@ -220,7 +221,7 @@ async def test_risk_agent_dynamic_capital_proportional_risk(mock_ollama):
         macro_regime="BULLISH"
     )
     assert res1["decision"] == "APPROVED"
-    expected_qty_1 = round((3660.0 * 0.0028) / 10.0, 4)
+    expected_qty_1 = round(math.floor(round(((3660.0 * 0.0028) / 10.0) / 0.01, 6)) * 0.01, 2)
     assert abs(res1["recommended_qty"] - expected_qty_1) < 0.001
     # Verify exact dollar risk at SL is ~$10.25
     actual_loss_at_sl_1 = res1["recommended_qty"] * 10.0
@@ -240,7 +241,7 @@ async def test_risk_agent_dynamic_capital_proportional_risk(mock_ollama):
         macro_regime="BULLISH"
     )
     assert res2["decision"] == "APPROVED"
-    expected_qty_2 = round((1000.0 * 0.0028) / 10.0, 4)
+    expected_qty_2 = round(math.floor(round(((1000.0 * 0.0028) / 10.0) / 0.01, 6)) * 0.01, 2)
     assert abs(res2["recommended_qty"] - expected_qty_2) < 0.001
     actual_loss_at_sl_2 = res2["recommended_qty"] * 10.0
     assert 2.7 <= actual_loss_at_sl_2 <= 2.9

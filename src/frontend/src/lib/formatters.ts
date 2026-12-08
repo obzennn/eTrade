@@ -1,7 +1,9 @@
 export interface SessionInfo {
   active_session?: string;
+  hour_utc?: number;
   is_london?: boolean;
   is_asia?: boolean;
+  is_asia_defense?: boolean;
   is_new_york?: boolean;
   is_london_open_prime?: boolean;
 }

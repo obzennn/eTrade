@@ -60,6 +60,17 @@ export default function DashboardPage() {
     requestWithFallback,
   } = useTradingStream(showToast);
 
+  const extractApiError = useCallback((data: Record<string, unknown> | null, fallback: string) => {
+    const errObj = data?.error as { message?: unknown } | undefined;
+    if (errObj && typeof errObj.message === "string" && errObj.message.trim()) {
+      return errObj.message;
+    }
+    if (typeof data?.detail === "string" && data.detail.trim()) {
+      return data.detail;
+    }
+    return fallback;
+  }, []);
+
   const handleResetKillswitch = async () => {
     if (!confirmingKillswitchReset) {
       setConfirmingKillswitchReset(true);
@@ -73,7 +84,7 @@ export default function DashboardPage() {
         showToast("success", String(res.data?.message || "Killswitch reset successfully."));
         fetchData();
       } else {
-        showToast("error", String(res.data?.detail || "Failed to reset killswitch."));
+        showToast("error", extractApiError(res.data, "Failed to reset killswitch."));
       }
     } catch {
       showToast("error", "Network error resetting killswitch.");
@@ -91,7 +102,7 @@ export default function DashboardPage() {
         showToast(isStillBanned ? "warning" : "success", String(res.data.message || "Circuit breaker probed and reset."));
         fetchData();
       } else {
-        showToast("error", String(res.data?.detail || "Failed to reset circuit breaker."));
+        showToast("error", extractApiError(res.data, "Failed to reset circuit breaker."));
       }
     } catch {
       showToast("error", "Network error resetting circuit breaker.");
@@ -113,7 +124,7 @@ export default function DashboardPage() {
         showToast("warning", String(res.data?.message || "Emergency panic executed!"));
         fetchData();
       } else {
-        showToast("error", String(res.data?.detail || "Failed to execute emergency panic."));
+        showToast("error", extractApiError(res.data, "Failed to execute emergency panic."));
       }
     } catch {
       showToast("error", "Failed to execute emergency panic.");
@@ -175,7 +186,7 @@ export default function DashboardPage() {
       if (res.ok) {
         showToast("success", String(res.data?.message || `Position ${symbol} closed successfully.`));
       } else {
-        showToast("error", String(res.data?.detail || "Failed to close position."));
+        showToast("error", extractApiError(res.data, "Failed to close position."));
       }
       fetchData();
     } catch {
@@ -190,7 +201,7 @@ export default function DashboardPage() {
       if (res.ok) {
         showToast("success", String(res.data?.message || "Test notification sent to Discord!"));
       } else {
-        showToast("error", String(res.data?.detail || "Failed to send test notification."));
+        showToast("error", extractApiError(res.data, "Failed to send test notification."));
       }
     } catch {
       showToast("error", "Network error sending test notification.");

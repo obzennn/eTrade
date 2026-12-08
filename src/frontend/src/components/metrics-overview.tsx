@@ -92,10 +92,10 @@ export const MetricsOverview: React.FC<MetricsOverviewProps> = ({
         </div>
       </div>
 
-      {/* 2. Daily Realized PnL */}
+      {/* 2. Daily PnL (MtM) */}
       <div className="bg-[#151821] border border-[#232733] hover:border-[#2f3545] rounded-xl p-3.5 flex flex-col justify-between transition-all h-[124px]">
         <div className="flex items-center justify-between text-slate-400 text-[10px] font-mono uppercase tracking-wider">
-          <span>Daily Realized PnL</span>
+          <span>Daily PnL (MtM)</span>
           <div className="p-1 bg-[#11131a] border border-[#232733] rounded">
             {isPnlPositive ? (
               <TrendingUp className="h-3.5 w-3.5 text-emerald-400/80" />

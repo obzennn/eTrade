@@ -141,8 +141,8 @@ async def test_risk_agent_micro_capital_unaffected(mock_ollama_client):
     )
 
     assert res["decision"] == "APPROVED"
-    # Risk should be $100 * 0.015 = $1.50. Qty = 1.50 / 2.0 = 0.75 SOL (below $35 cap)
-    assert res["recommended_qty"] == 0.75
+    # Risk is $100 * 0.015 = $1.50; raw qty 0.75 floored to 0.1 SOL step (TR-025 / ADJ-02) -> 0.7 SOL ($1.40 risk, below $35 cap)
+    assert res["recommended_qty"] == 0.7
 
 
 @pytest.mark.asyncio

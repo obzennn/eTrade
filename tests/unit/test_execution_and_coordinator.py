@@ -9,6 +9,13 @@ from src.backend.services.data_fetcher import DataFetcher
 from src.backend.services.binance_client import BinanceFuturesClient
 from src.backend.services.db_service import DBService
 from src.backend.core.events import EventBus
+from src.backend.utils.indicators import (
+    calculate_atr,
+    calculate_ema,
+    calculate_rsi,
+    detect_fvg_directional,
+    detect_order_block_directional,
+)
 
 
 @pytest.fixture
@@ -268,39 +275,27 @@ async def test_risk_service_auto_calibration_and_reset(mock_all):
 
 
 @pytest.mark.asyncio
-async def test_data_fetcher_indicators(mock_all):
-    fetcher = DataFetcher(
-        binance_client=mock_all["binance"],
-        event_bus=mock_all["event_bus"],
-        symbol="BTCUSDT"
-    )
-
+async def test_data_fetcher_indicators():
     closes = [100.0 + i for i in range(30)]
     highs = [102.0 + i for i in range(30)]
     lows = [98.0 + i for i in range(30)]
 
-    ema = fetcher._calculate_ema(closes, 14)
+    ema = calculate_ema(closes, 14)
     assert ema > 100.0
 
-    rsi = fetcher._calculate_rsi(closes, 14)
+    rsi = calculate_rsi(closes, 14)
     assert 0.0 <= rsi <= 100.0
 
-    atr = fetcher._calculate_atr(highs, lows, closes, 14)
+    atr = calculate_atr(highs, lows, closes, 14)
     assert atr > 0.0
 
 
 @pytest.mark.asyncio
-async def test_data_fetcher_smc_detection(mock_all):
-    fetcher = DataFetcher(
-        binance_client=mock_all["binance"],
-        event_bus=mock_all["event_bus"],
-        symbol="BTCUSDT"
-    )
-
+async def test_data_fetcher_smc_detection():
     # Bullish FVG pattern (low of candle 2 > high of candle 0)
     highs = [100.0, 105.0, 102.0, 110.0, 115.0, 112.0]
     lows = [95.0, 98.0, 103.0, 104.0, 108.0, 107.0]
-    assert fetcher._detect_fvg(highs, lows) is True
+    assert detect_fvg_directional(highs, lows)["fvg_detected"] is True
 
     # Order Block pattern with volume spike
     closes = [100.0] * 15
@@ -308,7 +303,7 @@ async def test_data_fetcher_smc_detection(mock_all):
     volumes[8] = 200.0  # volume spike at candle 8
     highs = [102.0] * 15
     lows = [98.0] * 15
-    assert fetcher._detect_order_block(closes, highs, lows, volumes) is True
+    assert detect_order_block_directional(closes, highs, lows, volumes)["order_block_detected"] is True
 
 
 @pytest.mark.asyncio

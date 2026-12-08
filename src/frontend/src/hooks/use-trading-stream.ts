@@ -70,6 +70,38 @@ const DEFAULT_AGENTS: AgentItem[] = [
   { name: "ReflectionAuditAgent", role: "Post-Trade Auditor & Continuous Learner", status: "IDLE", last_action: "Post-Trade Audit", last_output: "STANDBY" },
 ];
 
+export function applyLiveMtMToStatus(sPrev: SystemStatus, totalUnrealized: number): SystemStatus {
+  const roundedUnrealized = Number(totalUnrealized.toFixed(4));
+  const prevUnrealized = Number(sPrev.unrealized_pnl) || 0;
+  let liveEquity = sPrev.total_equity;
+  if (typeof sPrev.wallet_balance === "number" && sPrev.wallet_balance > 0) {
+    liveEquity = Number((sPrev.wallet_balance + totalUnrealized).toFixed(2));
+  } else if (sPrev.total_equity > 0) {
+    liveEquity = Number((sPrev.total_equity + (totalUnrealized - prevUnrealized)).toFixed(2));
+  }
+
+  const liveDailyPnl =
+    typeof sPrev.day_start_equity === "number" && sPrev.day_start_equity > 0 && liveEquity > 0
+      ? Number((liveEquity - sPrev.day_start_equity).toFixed(2))
+      : sPrev.daily_pnl;
+
+  const livePeak =
+    liveEquity > 0 ? Math.max(Number(sPrev.peak_equity || 0), liveEquity) : sPrev.peak_equity;
+  const liveDrawdown =
+    livePeak && livePeak > 0 && liveEquity > 0
+      ? Number(Math.max(0, (livePeak - liveEquity) / livePeak).toFixed(4))
+      : sPrev.daily_drawdown_pct;
+
+  return {
+    ...sPrev,
+    unrealized_pnl: roundedUnrealized,
+    total_equity: liveEquity,
+    daily_pnl: liveDailyPnl,
+    peak_equity: livePeak,
+    daily_drawdown_pct: liveDrawdown,
+  };
+}
+
 export function useTradingStream(showToast: (type: "success" | "warning" | "error", msg: string) => void) {
   const [status, setStatus] = useState<SystemStatus>(DEFAULT_STATUS);
   const [agents, setAgents] = useState<AgentItem[]>(DEFAULT_AGENTS);
@@ -89,6 +121,25 @@ export function useTradingStream(showToast: (type: "success" | "warning" | "erro
     process.env.NEXT_PUBLIC_API_URL ||
     (typeof window !== "undefined" ? "/api/v1" : "http://127.0.0.1:5000/api/v1");
   const isFetchingRef = useRef(false);
+  const pendingFetchRef = useRef(false);
+  const isMountedRef = useRef(true);
+  const positionsRef = useRef<Position[]>([]);
+  const showToastRef = useRef(showToast);
+
+  useEffect(() => {
+    positionsRef.current = positions;
+  }, [positions]);
+
+  useEffect(() => {
+    showToastRef.current = showToast;
+  }, [showToast]);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const requestWithFallback = useCallback(
     async (endpoint: string, options?: RequestInit): Promise<{ ok: boolean; status: number; data: Record<string, unknown> | null }> => {
@@ -123,7 +174,10 @@ export function useTradingStream(showToast: (type: "success" | "warning" | "erro
   );
 
   const fetchData = useCallback(async () => {
-    if (isFetchingRef.current) return;
+    if (isFetchingRef.current) {
+      pendingFetchRef.current = true;
+      return;
+    }
     isFetchingRef.current = true;
     try {
       const fetchJson = async (endpoint: string) => {
@@ -131,52 +185,59 @@ export function useTradingStream(showToast: (type: "success" | "warning" | "erro
         return result.ok ? result.data : null;
       };
 
-      const [statusRes, agentsRes, screeningRes, positionsRes, tradesRes, auditRes, reflectionsRes, discordRes] =
-        await Promise.allSettled([
-          fetchJson("/status"),
-          fetchJson("/agents/status"),
-          fetchJson("/screening/status"),
-          fetchJson("/positions"),
-          fetchJson("/trades?limit=25"),
-          fetchJson("/trades/audit"),
-          fetchJson("/agents/reflections?limit=15"),
-          fetchJson("/settings/discord"),
-        ]);
+      do {
+        pendingFetchRef.current = false;
+        const [statusRes, agentsRes, screeningRes, positionsRes, tradesRes, auditRes, reflectionsRes, discordRes] =
+          await Promise.allSettled([
+            fetchJson("/status"),
+            fetchJson("/agents/status"),
+            fetchJson("/screening/status"),
+            fetchJson("/positions"),
+            fetchJson("/trades?limit=25"),
+            fetchJson("/trades/audit"),
+            fetchJson("/agents/reflections?limit=15"),
+            fetchJson("/settings/discord"),
+          ]);
 
-      if (statusRes.status === "fulfilled" && statusRes.value) {
-        setStatus(statusRes.value as unknown as SystemStatus);
-      }
-      if (agentsRes.status === "fulfilled" && agentsRes.value) {
-        const data = agentsRes.value as {
-          llm_connected?: boolean;
-          active_model?: string;
-          agents?: AgentItem[];
-          last_deliberation?: Deliberation;
-        };
-        if (data.llm_connected !== undefined) setLlmConnected(Boolean(data.llm_connected));
-        if (data.active_model) setActiveModel(data.active_model);
-        if (data.agents && data.agents.length > 0) setAgents(data.agents);
-        if (data.last_deliberation) setLastDeliberation(data.last_deliberation);
-      }
-      if (screeningRes.status === "fulfilled" && screeningRes.value) {
-        setScreeningData(screeningRes.value as unknown as ScreeningReport);
-      }
-      if (positionsRes.status === "fulfilled" && Array.isArray(positionsRes.value)) {
-        setPositions(positionsRes.value as Position[]);
-      }
-      if (tradesRes.status === "fulfilled" && tradesRes.value) {
-        setTrades((tradesRes.value as { items?: Trade[] }).items || []);
-      }
-      if (auditRes.status === "fulfilled" && auditRes.value) {
-        setTradeAudit(auditRes.value as unknown as TradeAuditSummary);
-      }
-      if (reflectionsRes.status === "fulfilled" && Array.isArray(reflectionsRes.value)) {
-        setReflections(reflectionsRes.value as AgentReflection[]);
-      }
-      if (discordRes.status === "fulfilled" && discordRes.value) {
-        const data = discordRes.value as { configured?: boolean; enabled?: boolean };
-        setDiscordConfigured(Boolean(data.configured && data.enabled));
-      }
+        if (!isMountedRef.current) break;
+
+        if (statusRes.status === "fulfilled" && statusRes.value) {
+          setStatus(statusRes.value as unknown as SystemStatus);
+        }
+        if (agentsRes.status === "fulfilled" && agentsRes.value) {
+          const data = agentsRes.value as {
+            llm_connected?: boolean;
+            active_model?: string;
+            agents?: AgentItem[];
+            last_deliberation?: Deliberation;
+          };
+          if (data.llm_connected !== undefined) setLlmConnected(Boolean(data.llm_connected));
+          if (data.active_model) setActiveModel(data.active_model);
+          if (data.agents && data.agents.length > 0) setAgents(data.agents);
+          if (data.last_deliberation) setLastDeliberation(data.last_deliberation);
+        }
+        if (screeningRes.status === "fulfilled" && screeningRes.value) {
+          setScreeningData(screeningRes.value as unknown as ScreeningReport);
+        }
+        if (positionsRes.status === "fulfilled" && Array.isArray(positionsRes.value)) {
+          const fetchedPositions = positionsRes.value as Position[];
+          positionsRef.current = fetchedPositions;
+          setPositions(fetchedPositions);
+        }
+        if (tradesRes.status === "fulfilled" && tradesRes.value) {
+          setTrades((tradesRes.value as { items?: Trade[] }).items || []);
+        }
+        if (auditRes.status === "fulfilled" && auditRes.value) {
+          setTradeAudit(auditRes.value as unknown as TradeAuditSummary);
+        }
+        if (reflectionsRes.status === "fulfilled" && Array.isArray(reflectionsRes.value)) {
+          setReflections(reflectionsRes.value as AgentReflection[]);
+        }
+        if (discordRes.status === "fulfilled" && discordRes.value) {
+          const data = discordRes.value as { configured?: boolean; enabled?: boolean };
+          setDiscordConfigured(Boolean(data.configured && data.enabled));
+        }
+      } while (pendingFetchRef.current && isMountedRef.current);
     } catch {
       // Backend might be offline
     } finally {
@@ -213,10 +274,12 @@ export function useTradingStream(showToast: (type: "success" | "warning" | "erro
     const connectWS = () => {
       if (!isMounted) return;
       try {
+        const wsProtocol =
+          typeof window !== "undefined" && window.location.protocol === "https:" ? "wss:" : "ws:";
         const targetWsUrl =
           process.env.NEXT_PUBLIC_WS_URL ||
           (typeof window !== "undefined"
-            ? `ws://${window.location.hostname || "127.0.0.1"}:5000/ws/stream`
+            ? `${wsProtocol}//${window.location.hostname || "127.0.0.1"}:5000/ws/stream`
             : "ws://127.0.0.1:5000/ws/stream");
         ws = new WebSocket(targetWsUrl);
         ws.onopen = () => {
@@ -284,29 +347,33 @@ export function useTradingStream(showToast: (type: "success" | "warning" | "erro
                 rate_limit_banned_until: payload.data?.banned_until ?? prev.rate_limit_banned_until,
               }));
             } else if (payload.type === "order_error" && payload.data?.error) {
-              showToast("warning", `Exchange order alert: ${String(payload.data.error)}`);
+              showToastRef.current("warning", `Exchange order alert: ${String(payload.data.error)}`);
+            } else if (payload.type === "emergency_panic") {
+              const panicSym = payload.data?.symbol ? String(payload.data.symbol) : "ALL";
+              const panicReason = String(payload.data?.reason || payload.data?.action || "Emergency position flatten triggered");
+              showToastRef.current("error", `EMERGENCY PANIC (${panicSym}): ${panicReason}`);
+              fetchData();
             } else if (payload.type === "kline_update" && payload.data?.price && payload.data?.symbol) {
               const tickPrice = Number(payload.data.price);
               const tickSymbol = String(payload.data.symbol);
-              setPositions((prev) => {
-                let changed = false;
-                const updated = prev.map((pos) => {
-                  if (pos.symbol === tickSymbol) {
-                    changed = true;
-                    const size = Number(pos.size || 0);
-                    const entry = Number(pos.entry_price || 0);
-                    const side = String(pos.side || "").toUpperCase();
-                    const uPnl = side === "LONG" ? (tickPrice - entry) * size : (entry - tickPrice) * size;
-                    return { ...pos, mark_price: tickPrice, unrealized_pnl: Number(uPnl.toFixed(4)) };
-                  }
-                  return pos;
-                });
-                if (changed) {
-                  const totalUnrealized = updated.reduce((acc, p) => acc + (Number(p.unrealized_pnl) || 0), 0);
-                  setStatus((sPrev) => ({ ...sPrev, unrealized_pnl: Number(totalUnrealized.toFixed(4)) }));
+              let changed = false;
+              const updated = positionsRef.current.map((pos) => {
+                if (pos.symbol === tickSymbol) {
+                  changed = true;
+                  const size = Number(pos.size || 0);
+                  const entry = Number(pos.entry_price || 0);
+                  const side = String(pos.side || "").toUpperCase();
+                  const uPnl = side === "LONG" ? (tickPrice - entry) * size : (entry - tickPrice) * size;
+                  return { ...pos, mark_price: tickPrice, unrealized_pnl: Number(uPnl.toFixed(4)) };
                 }
-                return changed ? updated : prev;
+                return pos;
               });
+              if (changed) {
+                const totalUnrealized = updated.reduce((acc, p) => acc + (Number(p.unrealized_pnl) || 0), 0);
+                positionsRef.current = updated;
+                setPositions(updated);
+                setStatus((sPrev) => applyLiveMtMToStatus(sPrev, totalUnrealized));
+              }
             }
           } catch {
             // ignore parse errors
@@ -341,7 +408,7 @@ export function useTradingStream(showToast: (type: "success" | "warning" | "erro
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (ws) ws.close();
     };
-  }, [fetchData, showToast]);
+  }, [fetchData]);
 
   return {
     status,

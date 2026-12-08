@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 from src.backend.services.market_screener import MarketScreener
 from src.backend.services.binance_client import BinanceFuturesClient
+from src.backend.utils.indicators import calculate_atr, calculate_rsi, detect_fvg_directional
 
 
 @pytest.fixture
@@ -48,20 +49,18 @@ async def test_screener_multi_asset_screening(mock_binance):
     assert "recommendation" in report["best_setup"]
 
 
-def test_screener_flat_price_rsi_returns_neutral(mock_binance):
-    screener = MarketScreener(mock_binance)
+def test_screener_flat_price_rsi_returns_neutral():
     flat_closes = [100.0] * 30
-    rsi = screener._calculate_rsi(flat_closes, 14)
+    rsi = calculate_rsi(flat_closes, 14)
     assert rsi == 50.0  # Must be neutral 50, not 100.0
 
 
-def test_screener_fvg_boundary_no_wrap_around(mock_binance):
-    screener = MarketScreener(mock_binance)
+def test_screener_fvg_boundary_no_wrap_around():
     # Exactly 5 elements
     highs = [100.0, 101.0, 102.0, 103.0, 104.0]
     lows = [95.0, 96.0, 97.0, 98.0, 99.0]
     # Calling with len 5 should not crash or access negative wrap-around incorrectly
-    fvg = screener._detect_fvg(highs, lows)
+    fvg = detect_fvg_directional(highs, lows)["fvg_detected"]
     assert isinstance(fvg, bool)
 
 
@@ -109,23 +108,18 @@ async def test_data_fetcher_switch_symbol():
     assert len(fetcher.klines_buffer) == 0
 
 
-def test_screener_scaled_atr_fallback(mock_binance):
-    """Verifies that ATR fallback on <2 closes scales to 1% of coin price instead of static 10.0."""
-    screener = MarketScreener(mock_binance)
-    atr_xrp = screener._calculate_atr([0.55], [0.53], [0.54], period=14)
+def test_screener_scaled_atr_fallback():
+    """Verifies that ATR fallback on <2 closes scales to 1% of coin price instead of static 10.0, and returns 0.0 on empty inputs (VR-005)."""
+    atr_xrp = calculate_atr([0.55], [0.53], [0.54], period=14)
     assert atr_xrp == 0.54 * 0.01  # 0.0054, not 10.0!
 
-    atr_empty = screener._calculate_atr([], [], [], period=14)
-    assert atr_empty == 10.0
+    atr_empty = calculate_atr([], [], [], period=14)
+    assert atr_empty == 0.0
 
 
 def test_data_fetcher_scaled_atr_fallback():
-    """Verifies DataFetcher scaled ATR fallback."""
-    from src.backend.services.data_fetcher import DataFetcher
-    from src.backend.core.events import EventBus
-
-    fetcher = DataFetcher(binance_client=MagicMock(), event_bus=EventBus(), symbol="DOGEUSDT")
-    atr_doge = fetcher._calculate_atr([0.16], [0.14], [0.15], period=14)
+    """Verifies scaled ATR fallback on sub-dollar prices (VR-005)."""
+    atr_doge = calculate_atr([0.16], [0.14], [0.15], period=14)
     assert atr_doge == 0.15 * 0.01  # 0.0015, not 100.0!
 
 

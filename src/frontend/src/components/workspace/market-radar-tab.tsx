@@ -25,10 +25,25 @@ export const MarketRadarTab: React.FC<MarketRadarTabProps> = ({ screeningData })
     screeningItems.filter((i) => i.capital_eligible !== false).length;
   const deepScreenedCount = screeningData?.deep_screened_count ?? screeningItems.length;
 
+  const isAsiaDefense =
+    session?.is_asia_defense ??
+    (typeof session?.hour_utc === "number" ? session.hour_utc >= 0 && session.hour_utc < 6 : false);
+  const getActionableHurdle = (sym: string) => {
+    const upper = sym.toUpperCase();
+    const isSecondaryMajor = upper.includes("BTC") || upper.includes("ETH") || upper.includes("BNB");
+    if (isSecondaryMajor) return isAsiaDefense ? 75 : 65;
+    return isAsiaDefense ? 60 : 40;
+  };
+
   const filteredItems = screeningItems.filter((item) => {
     if (searchQuery.trim() && !item.symbol.toLowerCase().includes(searchQuery.trim().toLowerCase())) return false;
     if (eligibleOnly && item.capital_eligible === false) return false;
-    if (actionableOnly && Math.abs(item.confluence_score || 0) < 40) return false;
+    if (
+      actionableOnly &&
+      (item.capital_eligible === false || Math.abs(item.confluence_score || 0) < getActionableHurdle(item.symbol))
+    ) {
+      return false;
+    }
     return true;
   });
 
@@ -124,7 +139,7 @@ export const MarketRadarTab: React.FC<MarketRadarTabProps> = ({ screeningData })
                 const isBearish = item.bias === "SHORT";
                 const inferredMinNotional =
                   item.min_notional ??
-                  (item.symbol.includes("BTC") ? 100 : item.symbol.includes("ETH") || item.symbol.includes("SOL") ? 20 : 5);
+                  (item.symbol.includes("BTC") ? 100 : item.symbol.includes("ETH") ? 20 : 5);
                 const atrPct = item.atr_pct ?? (item.price > 0 && item.atr > 0 ? (item.atr / item.price) * 100 : 0);
 
                 return (
