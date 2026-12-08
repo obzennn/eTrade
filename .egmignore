@@ -1,0 +1,21 @@
+# Runtime data, databases & logs
+data/
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# Archived historical logs & legacy handoffs
+docs/archive/
+
+# Temporary EGM working artifacts
+.dev/
+
+# Dependencies & build outputs
+node_modules/
+.next/
+out/
+.venv/
+venv/
+__pycache__/
+.pytest_cache/

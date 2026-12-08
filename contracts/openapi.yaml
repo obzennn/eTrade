@@ -421,6 +421,8 @@ components:
               type: boolean
             is_asia:
               type: boolean
+            is_asia_defense:
+              type: boolean
             is_london_open_prime:
               type: boolean
         last_screen_time:
@@ -677,6 +679,9 @@ components:
                 nullable: true
               leverage:
                 type: integer
+                nullable: true
+              initial_sl_dist:
+                type: number
                 nullable: true
               timestamp:
                 type: string

@@ -36,6 +36,7 @@ erDiagram
         REAL trailing_stop
         REAL highest_price
         INTEGER leverage
+        REAL initial_sl_dist
         TEXT status
         TEXT entry_time
         TEXT exit_time
@@ -108,6 +109,7 @@ Stores filled orders, position lifecycle, and realized PnL.
 | `trailing_stop` | REAL | DEFAULT 0.0 | Dynamic ratcheted trailing stop price |
 | `highest_price` | REAL | DEFAULT 0.0 | Peak favorable price reached during trade lifecycle |
 | `leverage` | INTEGER | DEFAULT 5 | Futures leverage multiplier applied |
+| `initial_sl_dist` | REAL | DEFAULT 0.0 | Immutable initial 1R stop-loss distance (`abs(entry_price - stop_loss)`) persisted for restart-safe BE/Trailing hydration |
 | `entry_time` | TIMESTAMP | NOT NULL DEFAULT CURRENT_TIMESTAMP | Timestamp when position opened |
 | `exit_time` | TIMESTAMP | NULLABLE | Timestamp when position closed |
 | `created_at` | TIMESTAMP | NOT NULL DEFAULT CURRENT_TIMESTAMP | Audit timestamp |
